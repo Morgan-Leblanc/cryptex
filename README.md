@@ -8,52 +8,45 @@ Le Cryptex est un dispositif cylindrique composé de 6 roues rotatives avec des 
 
 ### Fonctionnalités
 
-- **Code d'accès** : Entrez le code `2026` pour accéder au jeu
-- **Mode Admin** : Connectez-vous avec `admin2026` pour gérer la partie
-- **Multijoueur synchronisé** : Tous les joueurs voient les mêmes mises à jour en temps réel
-- **6 Manches progressives** : De facile à expert, toutes avec 6 lettres
-- **Interface Cryptex réaliste** : Design inspiré du Cryptex de Da Vinci
-- **Mobile-first** : Optimisé pour les écrans tactiles
+- **Code de partie** : l'admin crée une partie avec un code de 6 caractères que les joueurs saisissent
+- **Mode Admin** : saisir `ADMIN` comme code, puis se connecter avec `admin2026` (mot de passe initial `admin2026`, modifiable)
+- **Multijoueur synchronisé** : état partagé dans Postgres, synchronisation par polling (2-3 s)
+- **2 modes** : libre (chacun son rythme) ou contrôlé (l'admin lance chaque manche et révèle les indices)
+- **6 Manches progressives** : de facile à expert, solutions modifiables par l'admin
+- **Mobile-first** : optimisé pour les écrans tactiles
 
 ## 🚀 Démarrage Rapide
 
-### Installation
+Prérequis : Node 22+, Postgres local (base `cryptex_dev`).
 
 ```bash
 npm install
+cp .env.example .env.local   # puis DATABASE_URL=postgres://<user>@localhost:5432/cryptex_dev
+npm run db:migrate           # crée les tables
+npm run dev:full             # API (port 3001) + front Vite (port 3000)
 ```
 
-### Développement Local
+Puis ouvrez http://localhost:3000. Le serveur de dev (`dev/server.ts`) exécute exactement
+le même handler que la Vercel Function `api/game.ts`.
 
-Pour lancer le frontend ET le backend en parallèle :
-
-```bash
-npm run dev:full
-```
-
-Ou séparément :
+### Vérifications
 
 ```bash
-# Terminal 1 - Backend (port 3001)
-npm run server
-
-# Terminal 2 - Frontend (port 3000)
-npm run dev
-```
-
-Puis ouvrez http://localhost:3000
-
-### Build Production
-
-```bash
+npm run lint
+npm run typecheck
+npm test            # unitaires, composants et intégration API (base cryptex_test)
+npm run test:e2e    # smoke test Playwright multijoueur (base cryptex_test)
 npm run build
 ```
+
+Les tests API et e2e utilisent la base `cryptex_test` (créée une fois avec `createdb cryptex_test`,
+migrée automatiquement ; surcharge possible via `TEST_DATABASE_URL`).
 
 ## 🎯 Comment Jouer
 
 ### En tant que Joueur
 
-1. Entrez le code `2026`
+1. Entrez le code de partie (6 caractères) donné par l'admin
 2. Entrez votre nom d'utilisateur
 3. Attendez que l'admin lance la partie
 4. Faites glisser les roues pour former le mot
@@ -61,9 +54,9 @@ npm run build
 
 ### En tant qu'Admin
 
-1. Entrez le code `2026`
-2. Connectez-vous avec `admin2026`
-3. Configurez les manches (mots, indices)
+1. Entrez le code `ADMIN`
+2. Connectez-vous avec `admin2026` et son mot de passe
+3. Créez une partie (code de 6 caractères) et configurez les manches (mots, indices)
 4. Cliquez sur "Lancer la Partie" quand tous les joueurs sont connectés
 5. Suivez la progression des joueurs
 
@@ -71,56 +64,51 @@ npm run build
 
 ```
 cryptex-game/
-├── api/                    # Vercel Serverless Functions
-│   ├── game.ts             # API principale (état de jeu, joueurs, rounds)
-│   ├── sessions.ts         # Gestion des sessions
-│   ├── validate-code.ts    # Validation du code d'accès
-│   └── leaderboard.ts      # Classement
-├── src/
-│   ├── components/
-│   │   ├── AdminPanel.tsx  # Panel d'administration
-│   │   ├── CodeEntry.tsx   # Saisie du code 2026
-│   │   ├── CryptexGame.tsx # Jeu principal
-│   │   ├── CryptexWheel.tsx# Roue du cryptex
-│   │   ├── Login.tsx       # Connexion utilisateur
-│   │   ├── Victory.tsx     # Écran de victoire
-│   │   └── WaitingRoom.tsx # Salle d'attente
-│   ├── stores/
-│   │   ├── adminStore.ts   # État admin (Zustand)
-│   │   └── gameStore.ts    # État joueur (Zustand)
-│   └── types/
-│       └── index.ts        # Types TypeScript
-├── server.js               # Serveur Express pour dev local
-├── vercel.json             # Config Vercel
-└── package.json
+├── api/
+│   ├── game.ts               # Vercel Function /api/game (et /api/game/* via rewrites)
+│   └── _lib/                 # Code partagé (non exposé comme function)
+│       ├── auth.ts           # Admin : mot de passe bcrypt + JWT
+│       ├── db/               # Schéma Drizzle + pool pg (SSL auto pour Neon)
+│       └── game/             # Logique pure, accès base, routage HTTP
+├── drizzle/                  # Migrations SQL versionnées (drizzle-kit)
+├── dev/                      # Serveur Express de dev (même handler que Vercel)
+├── scripts/migrate.ts        # npm run db:migrate
+├── src/                      # Front React (Zustand, Framer Motion, Tailwind 4)
+├── tests/api/                # Tests unitaires + intégration API (Postgres local)
+└── e2e/                      # Smoke test Playwright
 ```
 
-## 🚀 Déploiement sur Vercel
+## 🔄 Synchronisation
 
-1. Connectez votre repo à Vercel
-2. Vercel détectera automatiquement la configuration
-3. Les API routes dans `/api` seront automatiquement déployées
+Toutes les instances serverless partagent l'état via Postgres (une ligne `game_state`,
+une ligne par joueur dans `players`). Les clients interrogent `/api/game` par polling :
+salle d'attente (2 s), jeu (2 s), panneau admin (3 s). Les actions d'administration
+exigent le token admin (`Authorization: Bearer <jwt>`).
 
-```bash
-npx vercel
-```
+## 🚀 Déploiement Vercel + Neon
 
-## 🔄 Synchronisation Temps Réel
+1. Ajouter Neon au projet Vercel via l'intégration **Vercel Marketplace** : elle injecte
+   `DATABASE_URL` (poolée) et `DATABASE_URL_UNPOOLED` (directe).
+2. Définir dans Vercel : `JWT_SECRET` (obligatoire en production, chaîne aléatoire longue) et,
+   optionnellement, `ADMIN_INITIAL_PASSWORD`.
+3. Appliquer les migrations sur la base Neon depuis un poste local :
 
-L'application utilise un système de **polling** (toutes les 2 secondes) pour synchroniser :
+   ```bash
+   DATABASE_URL_UNPOOLED="postgres://…neon.tech/…?sslmode=require" npm run db:migrate
+   ```
 
-- Liste des joueurs connectés
-- État de la partie (en attente / en cours)
-- Configuration des manches
+4. Supprimer les anciennes variables `MONGODB_URI`, `KV_*` du projet Vercel.
 
 ## 🎨 Technologies
 
-- **React 18** + TypeScript
+- **React 19** + TypeScript
 - **Vite** - Build tool
 - **Tailwind CSS v4** - Styling
 - **Framer Motion** - Animations
 - **Zustand** - State management
-- **Express** - Backend dev local
+- **Postgres** (Neon en prod) + **Drizzle ORM**
+- **Express** - Serveur de dev local
+- **Vitest**, **Testing Library**, **Playwright** - Tests
 - **Vercel** - Déploiement production
 
 ## 📝 Solutions par défaut
