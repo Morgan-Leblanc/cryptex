@@ -18,8 +18,9 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useGameStore } from '../stores/gameStore';
+import { API_BASE, jsonHeaders } from '../lib/api';
 
-const API_BASE = '/api/game';
+const ADMIN_REFRESH_MS = 3000;
 
 interface RoundConfig {
   id: number;
@@ -68,9 +69,10 @@ interface GameState {
 }
 
 export function AdminPanel() {
-  const { logout, createGame, endGame, clearGameData } = useGameStore();
+  const { logout, createGame, endGame, clearGameData, adminToken, forceLogout } = useGameStore();
   
   const [gameState, setGameState] = useState<GameState | null>(null);
+  const [lastSyncAt, setLastSyncAt] = useState(() => Date.now());
   const [isLoading, setIsLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   
@@ -88,23 +90,31 @@ export function AdminPanel() {
   // Le serveur est la SOURCE DE VÉRITÉ unique
   const fetchGameState = useCallback(async () => {
     try {
-      const response = await fetch(`${API_BASE}?admin=true`);
+      const response = await fetch(`${API_BASE}?admin=true`, { headers: jsonHeaders(adminToken) });
+      if (response.status === 401) {
+        // Token absent ou expiré : retour à l'écran de connexion
+        forceLogout();
+        return;
+      }
       if (response.ok) {
         const data = await response.json();
         // Utiliser directement les données du serveur - pas de modification locale
         setGameState(data);
+        setLastSyncAt(Date.now());
       }
     } catch (error) {
       console.error('Failed to fetch game state:', error);
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [adminToken, forceLogout]);
 
   // Fetch initial seulement + quand la fenêtre redevient visible
   // Utiliser useRef pour éviter les re-renders dus aux dépendances
   const fetchGameStateRef = useRef(fetchGameState);
-  fetchGameStateRef.current = fetchGameState;
+  useEffect(() => {
+    fetchGameStateRef.current = fetchGameState;
+  }, [fetchGameState]);
 
   useEffect(() => {
     // Fetch initial
@@ -117,9 +127,17 @@ export function AdminPanel() {
       }
     };
 
+    // Polling léger pour voir arriver les joueurs et les gagnants sans recharger
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        fetchGameStateRef.current();
+      }
+    }, ADMIN_REFRESH_MS);
+
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []); // Dépendances vides - fetchGameStateRef est stable
@@ -140,7 +158,7 @@ export function AdminPanel() {
     try {
       const response = await fetch(`${API_BASE}?action=reveal-hint`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(adminToken),
         body: JSON.stringify({ roundId }),
       });
       if (response.ok) {
@@ -161,7 +179,7 @@ export function AdminPanel() {
       const solution = editForm.solution.toUpperCase().replace(/[^A-Z]/g, '');
       const response = await fetch(API_BASE, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(adminToken),
         body: JSON.stringify({
           roundId: editingRound,
           updates: { ...editForm, solution },
@@ -195,6 +213,7 @@ export function AdminPanel() {
     try {
       const response = await fetch(`${API_BASE}?action=start`, {
         method: 'POST',
+        headers: jsonHeaders(adminToken),
       });
       if (response.ok) {
         invalidateAndRefresh();
@@ -211,6 +230,7 @@ export function AdminPanel() {
     try {
       const response = await fetch(`${API_BASE}?action=stop`, {
         method: 'POST',
+        headers: jsonHeaders(adminToken),
       });
       if (response.ok) {
         invalidateAndRefresh();
@@ -233,6 +253,7 @@ export function AdminPanel() {
     try {
       const response = await fetch(`${API_BASE}?action=reset`, {
         method: 'POST',
+        headers: jsonHeaders(adminToken),
       });
       if (response.ok) {
         // IMPORTANT: Nettoyer le store local AVANT de fetch le nouvel état
@@ -255,7 +276,7 @@ export function AdminPanel() {
     try {
       const response = await fetch(`${API_BASE}?action=set-mode`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(adminToken),
         body: JSON.stringify({ mode }),
       });
       if (response.ok) {
@@ -276,6 +297,7 @@ export function AdminPanel() {
     try {
       const response = await fetch(`${API_BASE}?action=launch-round`, {
         method: 'POST',
+        headers: jsonHeaders(adminToken),
       });
       if (response.ok) {
         invalidateAndRefresh();
@@ -292,6 +314,7 @@ export function AdminPanel() {
     try {
       const response = await fetch(`${API_BASE}?action=end-round`, {
         method: 'POST',
+        headers: jsonHeaders(adminToken),
       });
       if (response.ok) {
         invalidateAndRefresh();
@@ -308,8 +331,8 @@ export function AdminPanel() {
   };
 
   const handleCreateGame = async () => {
-    if (newGameCode.length < 4) {
-      setCreateError('Le code doit contenir au moins 4 caractères');
+    if (!/^[A-Z0-9]{6}$/.test(newGameCode) || newGameCode.startsWith('ADMIN')) {
+      setCreateError('Le code doit contenir exactement 6 lettres ou chiffres (et ne pas commencer par ADMIN)');
       return;
     }
     
@@ -418,14 +441,14 @@ export function AdminPanel() {
                 <input
                   type="text"
                   value={newGameCode}
-                  onChange={(e) => setNewGameCode(e.target.value.toUpperCase().slice(0, 6))}
+                  onChange={(e) => setNewGameCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
                   placeholder="Ex: 2026NY"
                   maxLength={6}
                   className="input-ancient w-full text-2xl text-center tracking-[0.3em] uppercase"
                   disabled={actionLoading === 'create'}
                 />
                 <p className="text-xs text-amber-600/70 mt-2 text-center">
-                  Minimum 4 caractères (lettres et chiffres)
+                  Exactement 6 caractères (lettres et chiffres)
                 </p>
               </div>
 
@@ -444,7 +467,7 @@ export function AdminPanel() {
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 onClick={handleCreateGame}
-                disabled={newGameCode.length < 4 || actionLoading === 'create'}
+                disabled={newGameCode.length !== 6 || actionLoading === 'create'}
                 className="w-full py-4 rounded-xl font-display font-bold text-lg uppercase tracking-wider bg-gradient-to-r from-amber-600 to-amber-700 text-stone-900 shadow-lg shadow-amber-900/30 hover:from-amber-500 hover:to-amber-600 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
               >
                 {actionLoading === 'create' ? (
@@ -595,7 +618,7 @@ export function AdminPanel() {
                 <p className="text-sm text-amber-400">
                   {gameState.expiresAt 
                     ? (() => {
-                        const hours = Math.max(0, Math.floor((new Date(gameState.expiresAt).getTime() - Date.now()) / 3600000));
+                        const hours = Math.max(0, Math.floor((new Date(gameState.expiresAt).getTime() - lastSyncAt) / 3600000));
                         return `${hours}h`;
                       })()
                     : '--'

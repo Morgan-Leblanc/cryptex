@@ -2,8 +2,9 @@ import { useEffect, useState, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { RefreshCw, Clock, LogOut, Users, Loader2 } from 'lucide-react';
 import { useGameStore } from '../stores/gameStore';
+import { API_BASE } from '../lib/api';
 
-const API_BASE = '/api/game';
+const PLAYERS_REFRESH_MS = 3000;
 
 interface PlayerInfo {
   username: string;
@@ -40,45 +41,32 @@ export function WaitingRoom() {
     return () => clearInterval(interval);
   }, []);
 
-  // Poll simple pour l'état du jeu
+  // Récupère l'état public (liste des joueurs incluse) ; le lancement est aussi détecté par useGameSync.
   const fetchGameState = useCallback(async () => {
     try {
       const response = await fetch(API_BASE);
-      if (response.ok) {
-        const data = await response.json();
-        
-        // Si la partie est lancée, mettre à jour le store
-        if (data.isStarted) {
-          setWaitingForStart(false);
-          return;
-        }
-        
-        // Récupérer les joueurs depuis l'endpoint admin
-        try {
-          const adminResponse = await fetch(`${API_BASE}?admin=true`);
-          if (adminResponse.ok) {
-            const adminData = await adminResponse.json();
-            if (adminData.players && Array.isArray(adminData.players)) {
-              setPlayers(adminData.players.map((p: { username: string; avatar?: string }) => ({
-                username: p.username,
-                avatar: p.avatar,
-              })));
-            } else if (adminData.connectedPlayers && Array.isArray(adminData.connectedPlayers)) {
-              setPlayers(adminData.connectedPlayers.map((name: string) => ({ username: name })));
-            }
-          }
-        } catch {
-          // Ignorer les erreurs
-        }
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data.isStarted) {
+        setWaitingForStart(false);
+        return;
+      }
+      if (Array.isArray(data.players)) {
+        setPlayers(data.players.map((p: PlayerInfo) => ({ username: p.username, avatar: p.avatar })));
       }
     } catch (error) {
       console.error('Failed to fetch game state:', error);
     }
   }, [setWaitingForStart]);
 
-  // Fetch initial SEULEMENT
+  // Rafraîchit la liste des joueurs pendant l'attente
   useEffect(() => {
-    fetchGameState();
+    const timeout = setTimeout(fetchGameState, 0);
+    const interval = setInterval(fetchGameState, PLAYERS_REFRESH_MS);
+    return () => {
+      clearTimeout(timeout);
+      clearInterval(interval);
+    };
   }, [fetchGameState]);
 
   const handleLogout = async () => {

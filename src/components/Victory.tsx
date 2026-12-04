@@ -1,17 +1,27 @@
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Trophy, RotateCcw, Crown, Gem, Scroll, Shield } from 'lucide-react';
 import { useGameStore } from '../stores/gameStore';
 
 // Particules de trésor
+const PARTICLE_COLORS = {
+  gold: ['#d4af37', '#ffd700', '#b8860b'],
+  gem: ['#e11d48', '#22c55e', '#3b82f6', '#a855f7'],
+  sparkle: ['#ffffff', '#fef08a'],
+};
+
 function TreasureParticle({ delay, type }: { delay: number; type: 'gold' | 'gem' | 'sparkle' }) {
-  const x = 20 + Math.random() * 60;
-  const colors = {
-    gold: ['#d4af37', '#ffd700', '#b8860b'],
-    gem: ['#e11d48', '#22c55e', '#3b82f6', '#a855f7'],
-    sparkle: ['#ffffff', '#fef08a'],
-  };
-  const color = colors[type][Math.floor(Math.random() * colors[type].length)];
-  const size = type === 'sparkle' ? 2 + Math.random() * 2 : 4 + Math.random() * 4;
+  // Valeurs aléatoires tirées une seule fois (stables entre les rendus)
+  const [{ x, color, size, rise, x1, x2, spin, duration }] = useState(() => ({
+    x: 20 + Math.random() * 60,
+    color: PARTICLE_COLORS[type][Math.floor(Math.random() * PARTICLE_COLORS[type].length)],
+    size: type === 'sparkle' ? 2 + Math.random() * 2 : 4 + Math.random() * 4,
+    rise: -150 - Math.random() * 100,
+    x1: (Math.random() - 0.5) * 100,
+    x2: (Math.random() - 0.5) * 150,
+    spin: 360 * (Math.random() > 0.5 ? 1 : -1),
+    duration: 2.5 + Math.random(),
+  }));
   
   return (
     <motion.div
@@ -29,13 +39,13 @@ function TreasureParticle({ delay, type }: { delay: number; type: 'gold' | 'gem'
       initial={{ opacity: 0, y: 0, scale: 0 }}
       animate={{
         opacity: [0, 1, 1, 0],
-        y: [-20, -150 - Math.random() * 100],
-        x: [(Math.random() - 0.5) * 100, (Math.random() - 0.5) * 150],
+        y: [-20, rise],
+        x: [x1, x2],
         scale: [0, 1, 1, 0],
-        rotate: [0, 360 * (Math.random() > 0.5 ? 1 : -1)],
+        rotate: [0, spin],
       }}
       transition={{
-        duration: 2.5 + Math.random(),
+        duration,
         delay,
         repeat: Infinity,
         repeatDelay: 4,
@@ -47,6 +57,7 @@ function TreasureParticle({ delay, type }: { delay: number; type: 'gold' | 'gem'
 
 // Symboles mystérieux flottants
 function FloatingSymbol({ symbol, delay, x }: { symbol: string; delay: number; x: number }) {
+  const [duration] = useState(() => 4 + Math.random() * 2);
   return (
     <motion.div
       className="absolute text-3xl text-amber-500/20"
@@ -57,7 +68,7 @@ function FloatingSymbol({ symbol, delay, x }: { symbol: string; delay: number; x
         opacity: [0.1, 0.3, 0.1],
       }}
       transition={{
-        duration: 4 + Math.random() * 2,
+        duration,
         delay,
         repeat: Infinity,
         ease: 'easeInOut',

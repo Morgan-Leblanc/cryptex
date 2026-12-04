@@ -38,7 +38,7 @@ const post = (action: string, body: object = {}) => request(app).post(`/api/game
 async function setupGame(mode: 'free' | 'controlled' = 'free') {
   const token = await adminToken();
   const admin = asAdmin(token);
-  await admin.post('create-game', { code: 'abcd' }).expect(200);
+  await admin.post('create-game', { code: 'abcd12' }).expect(200);
   if (mode === 'controlled') await admin.post('set-mode', { mode }).expect(200);
   return admin;
 }
@@ -65,7 +65,7 @@ describe('authentification admin', () => {
 
   it('protège les actions admin et la vue admin (solutions)', async () => {
     for (const action of ['create-game', 'start', 'reset', 'set-mode', 'launch-round', 'reveal-hint', 'end-game']) {
-      await post(action, { code: 'abcd', mode: 'free', roundId: 1 }).expect(401);
+      await post(action, { code: 'abcd12', mode: 'free', roundId: 1 }).expect(401);
     }
     await request(app).get('/api/game?admin=true').expect(401);
     await request(app).put('/api/game').send({ roundId: 1, updates: { name: 'x' } }).expect(401);
@@ -91,14 +91,21 @@ describe('création de partie et rejoindre', () => {
     await post('join', { username: 'alice' }).expect(404);
   });
 
+  it('refuse un code de partie invalide', async () => {
+    const admin = asAdmin(await adminToken());
+    for (const code of ['abcd', 'abcdefg', 'ab-d12', 'ADMIN1']) {
+      await admin.post('create-game', { code }).expect(400);
+    }
+  });
+
   it('valide le code (insensible à la casse) et laisse rejoindre', async () => {
     await setupGame();
-    await post('validate-code', { code: 'zzzz' }).expect(401);
-    const valid = await post('validate-code', { code: 'AbCd' }).expect(200);
+    await post('validate-code', { code: 'zzzz99' }).expect(401);
+    const valid = await post('validate-code', { code: 'AbCd12' }).expect(200);
     expect(valid.body.gameId).toMatch(/^game_/);
 
     const join = await post('join', { username: 'alice', avatar: 'https://gif/a' }).expect(200);
-    expect(join.body.game.accessCode).toBe('ABCD');
+    expect(join.body.game.accessCode).toBe('ABCD12');
     expect(join.body.game.connectedPlayers).toEqual(['alice']);
     await post('join', { username: '   ' }).expect(400);
   });
@@ -305,7 +312,7 @@ describe('administration de la partie', () => {
     expect(after.playerCount).toBe(0);
     expect(after.accessCode).toBeNull();
     expect(after.resetAt).not.toBe(before.resetAt);
-    await post('validate-code', { code: 'ABCD' }).expect(404);
+    await post('validate-code', { code: 'ABCD12' }).expect(404);
   });
 
   it('end-game et admin-logout empêchent de rejoindre', async () => {

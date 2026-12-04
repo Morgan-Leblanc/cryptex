@@ -12,32 +12,28 @@ import { Loader2 } from 'lucide-react';
 
 function App() {
   const { isAuthenticated, session, isAdmin, isWaitingForStart, user, accessCode, checkReconnect } = useGameStore();
-  const [isHydrated, setIsHydrated] = useState(false);
-  const [isReconnecting, setIsReconnecting] = useState(false);
-  
-  // Use the sync hook to keep game state in sync with server
-  // Le hook se désactive automatiquement si on n'est pas en waiting room
+  // Zustand persist (localStorage) s'hydrate de façon synchrone ; on écoute quand même la fin d'hydratation.
+  const [isHydrated, setIsHydrated] = useState(() => useGameStore.persist.hasHydrated());
+  const [reconnectDone, setReconnectDone] = useState(false);
+
+  // Synchronise la salle d'attente avec le serveur (désactivé hors salle d'attente)
   useGameSync();
 
-  // Attendre que zustand soit hydraté depuis localStorage
-  useEffect(() => {
-    // Zustand persist hydrate est synchrone, mais on attend un tick pour être sûr
-    const timer = setTimeout(() => setIsHydrated(true), 100);
-    return () => clearTimeout(timer);
-  }, []);
+  useEffect(() => useGameStore.persist.onFinishHydration(() => setIsHydrated(true)), []);
 
-  // Tentative de reconnexion automatique si l'utilisateur était connecté
+  // Reconnexion automatique (une tentative) si l'utilisateur était connecté avant un rechargement
+  const needsReconnect = isHydrated && !!user && !isAdmin && !!accessCode && !session;
   useEffect(() => {
-    if (!isHydrated) return;
-    
-    // Si on a un user et un accessCode mais pas de session → essayer de reconnecter
-    if (user && !isAdmin && accessCode && !session && !isReconnecting) {
-      setIsReconnecting(true);
-      checkReconnect().finally(() => {
-        setIsReconnecting(false);
-      });
-    }
-  }, [isHydrated, user, isAdmin, accessCode, session, checkReconnect, isReconnecting]);
+    if (!needsReconnect || reconnectDone) return;
+    let active = true;
+    checkReconnect().finally(() => {
+      if (active) setReconnectDone(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [needsReconnect, reconnectDone, checkReconnect]);
+  const isReconnecting = needsReconnect && !reconnectDone;
 
   // Déterminer quelle vue afficher basé sur l'état SANS JAMAIS MODIFIER L'ÉTAT
   const renderView = () => {

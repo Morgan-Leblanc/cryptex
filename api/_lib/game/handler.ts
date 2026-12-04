@@ -54,6 +54,7 @@ const ok = (body: unknown): Result => ({ status: 200, body });
 const fail = (status: number, error: string, extra: Body = {}): Result => ({ status, body: { error, ...extra } });
 
 const MAX_USERNAME_LENGTH = 50;
+const GAME_CODE_PATTERN = /^[A-Z0-9]{6}$/;
 
 const ADMIN_ACTIONS = new Set([
   'set-mode',
@@ -311,8 +312,13 @@ const actions: Record<string, Action> = {
   },
 
   async 'create-game'({ body, store }) {
-    const code = str(body.code)?.trim();
-    if (!code || code.length < 4) return fail(400, 'Code must be at least 4 characters');
+    // Les joueurs saisissent le code sur 6 cases ; un code commençant par ADMIN ouvre l'accès admin.
+    const code = str(body.code)?.trim().toUpperCase();
+    if (!code || !GAME_CODE_PATTERN.test(code) || code.startsWith('ADMIN')) {
+      return fail(400, 'Invalid code', {
+        message: 'Le code doit contenir exactement 6 lettres ou chiffres (et ne pas commencer par ADMIN)',
+      });
+    }
     const game = await store.replaceGame(createNewGame(code, str(body.adminSessionId) ?? null));
     return ok({
       success: true,

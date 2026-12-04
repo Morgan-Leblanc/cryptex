@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { AppView, GameSession, User } from '../types';
+import { API_BASE, jsonHeaders } from '../lib/api';
 
 interface GameState {
   // App state
@@ -24,13 +25,11 @@ interface GameState {
   adminToken: string | null;
   
   // Actions
-  setView: (view: AppView) => void;
   validateCode: (code: string) => Promise<{ error?: string; message?: string; success?: boolean }>;
   createGame: (code: string) => Promise<{ error?: string; message?: string; success?: boolean }>;
   login: (username: string, avatar?: string) => Promise<{ error: string; message: string } | void>;
   logout: () => Promise<void>;
   checkReconnect: () => Promise<boolean>;
-  startGame: () => void;
   completeRound: (roundIndex: number, score: number) => void;
   resetGame: () => void;
   setWaitingForStart: (waiting: boolean) => void;
@@ -38,11 +37,21 @@ interface GameState {
   clearGameData: () => void;
   forceLogout: () => void;
   adminLogin: (password: string) => Promise<{ error?: string; message?: string; success?: boolean }>;
-  verifyAdminToken: () => Promise<boolean>;
 }
 
 const ADMIN_USERNAME = 'admin2026';
-const API_BASE = '/api/game';
+
+function emptySession(userId: string, username: string): GameSession {
+  return {
+    userId,
+    username,
+    currentRound: 0,
+    roundsCompleted: [false, false, false, false, false, false],
+    roundScores: [0, 0, 0, 0, 0, 0],
+    startedAt: new Date().toISOString(),
+    isComplete: false,
+  };
+}
 
 export const useGameStore = create<GameState>()(
   persist(
@@ -57,8 +66,6 @@ export const useGameStore = create<GameState>()(
       isWaitingForStart: false,
       adminSessionId: null,
       adminToken: null,
-
-      setView: (view) => set({ view }),
 
       // Valider le code d'accès
       validateCode: async (code) => {
@@ -79,7 +86,7 @@ export const useGameStore = create<GameState>()(
         try {
           const response = await fetch(`${API_BASE}?action=validate-code`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders(),
             body: JSON.stringify({ code }),
           });
           
@@ -107,12 +114,12 @@ export const useGameStore = create<GameState>()(
 
       // Créer une nouvelle partie (admin)
       createGame: async (code) => {
-        const { adminSessionId } = get();
+        const { adminSessionId, adminToken } = get();
         
         try {
           const response = await fetch(`${API_BASE}?action=create-game`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders(adminToken),
             body: JSON.stringify({ code, adminSessionId }),
           });
           
@@ -152,7 +159,7 @@ export const useGameStore = create<GameState>()(
           // D'abord essayer de reconnecter
           const response = await fetch(`${API_BASE}?action=reconnect`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders(),
             body: JSON.stringify({ username: user.username }),
           });
           
@@ -187,7 +194,7 @@ export const useGameStore = create<GameState>()(
           if (storedAccessCode || session) {
             const rejoinResponse = await fetch(`${API_BASE}?action=join`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: jsonHeaders(),
               body: JSON.stringify({ username: user.username, avatar: user.avatar }),
             });
             
@@ -196,15 +203,7 @@ export const useGameStore = create<GameState>()(
               
               // Restaurer ou créer la session
               const currentSession = get().session;
-              const restoredSession: GameSession = currentSession || {
-                userId: user.id,
-                username: user.username,
-                currentRound: 0,
-                roundsCompleted: [false, false, false, false, false, false],
-                roundScores: [0, 0, 0, 0, 0, 0],
-                startedAt: new Date().toISOString(),
-                isComplete: false,
-              };
+              const restoredSession: GameSession = currentSession || emptySession(user.id, user.username);
               
               set({
                 isAuthenticated: true,
@@ -224,15 +223,7 @@ export const useGameStore = create<GameState>()(
           if (storedAccessCode) {
             // Restaurer la session minimale si elle n'existe pas
             if (!session) {
-              const minimalSession: GameSession = {
-                userId: user.id,
-                username: user.username,
-                currentRound: 0,
-                roundsCompleted: [false, false, false, false, false, false],
-                roundScores: [0, 0, 0, 0, 0, 0],
-                startedAt: new Date().toISOString(),
-                isComplete: false,
-              };
+              const minimalSession: GameSession = emptySession(user.id, user.username);
               set({
                 isAuthenticated: true,
                 session: minimalSession,
@@ -258,15 +249,7 @@ export const useGameStore = create<GameState>()(
           // Si on a un accessCode ou une session, on reste connecté
           if (storedAccessCode || session) {
             if (!session && storedAccessCode) {
-              const minimalSession: GameSession = {
-                userId: user.id,
-                username: user.username,
-                currentRound: 0,
-                roundsCompleted: [false, false, false, false, false, false],
-                roundScores: [0, 0, 0, 0, 0, 0],
-                startedAt: new Date().toISOString(),
-                isComplete: false,
-              };
+              const minimalSession: GameSession = emptySession(user.id, user.username);
               set({
                 isAuthenticated: true,
                 session: minimalSession,
@@ -281,8 +264,8 @@ export const useGameStore = create<GameState>()(
         }
       },
 
+      // Connexion joueur (l'admin passe par adminLogin)
       login: async (username, avatar) => {
-        const isAdmin = username.toLowerCase() === ADMIN_USERNAME.toLowerCase();
         const userId = `user_${username.toLowerCase().replace(/\s+/g, '_')}_${Date.now()}`;
         
         const user: User = {
@@ -295,50 +278,11 @@ export const useGameStore = create<GameState>()(
           avatar: avatar || undefined,
         };
 
-        // Pour l'admin
-        if (isAdmin) {
-          // Générer un sessionId unique pour cet admin (ou réutiliser l'existant)
-          let sessionId = get().adminSessionId;
-          if (!sessionId) {
-            sessionId = `admin_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-          }
-          
-          // Vérifier qu'il n'y a pas déjà un admin connecté sur un autre navigateur
-          try {
-            const response = await fetch(`${API_BASE}?action=admin-login`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ sessionId }),
-            });
-            
-            if (!response.ok) {
-              const errorData = await response.json();
-              return { 
-                error: errorData.error || 'Admin login failed', 
-                message: errorData.message || 'Un administrateur est déjà connecté.' 
-              };
-            }
-          } catch (error) {
-            console.error('Failed to login admin:', error);
-            // En cas d'erreur réseau, on laisse passer (pour dev local)
-          }
-          
-          set({ 
-            user, 
-            isAdmin: true, 
-            isAuthenticated: true,
-            isWaitingForStart: false,
-            adminSessionId: sessionId,
-            view: 'game',
-          });
-          return;
-        }
-
         // Call API to join game
         try {
           const response = await fetch(`${API_BASE}?action=join`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders(),
             body: JSON.stringify({ username, avatar }),
           });
           
@@ -382,7 +326,7 @@ export const useGameStore = create<GameState>()(
         try {
           const response = await fetch(`${API_BASE}?action=admin-auth`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders(),
             body: JSON.stringify({ username: ADMIN_USERNAME, password }),
           });
           
@@ -422,36 +366,15 @@ export const useGameStore = create<GameState>()(
         }
       },
 
-      // Vérifier si le token admin est encore valide
-      verifyAdminToken: async () => {
-        const { adminToken } = get();
-        
-        if (!adminToken) return false;
-        
-        try {
-          const response = await fetch(`${API_BASE}?action=admin-verify`, {
-            method: 'POST',
-            headers: { 
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${adminToken}`,
-            },
-          });
-          
-          return response.ok;
-        } catch {
-          return false;
-        }
-      },
-
       logout: async () => {
-        const { isAdmin } = get();
+        const { isAdmin, adminToken } = get();
         
         // Si c'est l'admin qui se déconnecte → déconnecter tout le monde
         if (isAdmin) {
           try {
             await fetch(`${API_BASE}?action=admin-logout`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+              headers: jsonHeaders(adminToken),
             });
           } catch (error) {
             console.error('Failed to logout admin:', error);
@@ -479,6 +402,7 @@ export const useGameStore = create<GameState>()(
         try {
           await fetch(`${API_BASE}?action=end-game`, {
             method: 'POST',
+            headers: jsonHeaders(get().adminToken),
           });
         } catch (error) {
           console.error('Failed to end game:', error);
@@ -490,13 +414,6 @@ export const useGameStore = create<GameState>()(
           gameId: null,
           accessCode: null,
         });
-      },
-
-      startGame: () => {
-        const { session } = get();
-        if (session) {
-          set({ view: 'game', isWaitingForStart: false });
-        }
       },
 
       completeRound: (roundIndex, score) => {
@@ -540,15 +457,7 @@ export const useGameStore = create<GameState>()(
         const { user } = get();
         if (!user) return;
 
-        const session: GameSession = {
-          userId: user.id,
-          username: user.username,
-          currentRound: 0,
-          roundsCompleted: [false, false, false, false, false, false],
-          roundScores: [0, 0, 0, 0, 0, 0],
-          startedAt: new Date().toISOString(),
-          isComplete: false,
-        };
+        const session: GameSession = emptySession(user.id, user.username);
 
         set({ session, view: 'game', isWaitingForStart: false });
       },

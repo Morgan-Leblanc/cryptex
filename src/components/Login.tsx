@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { ArrowRight, Loader2, Compass, Map, ScrollText, AlertTriangle, Camera, User, Lock, Shield } from 'lucide-react';
 import { useGameStore } from '../stores/gameStore';
@@ -21,12 +21,13 @@ export function Login() {
   // Détecter si l'utilisateur entre le nom admin
   const isAdminLogin = username.toLowerCase() === ADMIN_USERNAME.toLowerCase();
 
-  // Reset password quand on change de username
-  useEffect(() => {
-    if (!isAdminLogin) {
+  // Reset password quand le nom saisi n'est plus celui de l'admin
+  const handleUsernameChange = (value: string) => {
+    setUsername(value);
+    if (value.toLowerCase() !== ADMIN_USERNAME.toLowerCase()) {
       setPassword('');
     }
-  }, [isAdminLogin]);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -206,7 +207,7 @@ export function Login() {
                 <input
                   type="text"
                   value={username}
-                  onChange={(e) => setUsername(e.target.value)}
+                  onChange={(e) => handleUsernameChange(e.target.value)}
                   onFocus={() => setIsFocused(true)}
                   onBlur={() => setIsFocused(false)}
                   placeholder="Dr. Jones, Lara, Nathan..."

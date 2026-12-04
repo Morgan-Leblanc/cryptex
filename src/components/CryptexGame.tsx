@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Trophy,
@@ -11,8 +11,7 @@ import {
 } from 'lucide-react';
 import { CryptexWheel } from './CryptexWheel';
 import { useGameStore } from '../stores/gameStore';
-
-const API_BASE = '/api/game';
+import { API_BASE, jsonHeaders } from '../lib/api';
 
 interface RoundConfig {
   id: number;
@@ -31,8 +30,40 @@ interface GameInfo {
   roundActive: boolean;
 }
 
+// Particule de célébration (valeurs aléatoires tirées une seule fois)
+function CelebrationParticle({ index }: { index: number }) {
+  const [{ left, rise, drift }] = useState(() => ({
+    left: 20 + Math.random() * 60,
+    rise: -150 - Math.random() * 100,
+    drift: (Math.random() - 0.5) * 100,
+  }));
+  return (
+    <motion.div
+      className="absolute w-2 h-2 rounded-full"
+      style={{
+        background: index % 2 === 0 ? '#d4af37' : '#22c55e',
+        left: `${left}%`,
+        bottom: '40%',
+      }}
+      initial={{ opacity: 0, y: 0, scale: 0 }}
+      animate={{
+        opacity: [0, 1, 1, 0],
+        y: [-50, rise],
+        scale: [0, 1, 1, 0],
+        x: [0, drift],
+      }}
+      transition={{
+        duration: 2,
+        delay: index * 0.1,
+        repeat: Infinity,
+        repeatDelay: 3,
+      }}
+    />
+  );
+}
+
 export function CryptexGame() {
-  const { session, user, completeRound, logout, checkReconnect, accessCode } = useGameStore();
+  const { session, user, completeRound, logout } = useGameStore();
   
   const [rounds, setRounds] = useState<RoundConfig[]>([]);
   const [isLoadingRounds, setIsLoadingRounds] = useState(true);
@@ -51,13 +82,13 @@ export function CryptexGame() {
   
   const [wheels, setWheels] = useState<string[]>(() => Array(6).fill('A'));
   const [isChecking, setIsChecking] = useState(false);
-  const [startTime, setStartTime] = useState(Date.now());
+  const roundStartRef = useRef(0);
   const [elapsed, setElapsed] = useState(0);
   const [wheelResults, setWheelResults] = useState<(boolean | null)[]>(() => Array(6).fill(null));
   const [showSuccess, setShowSuccess] = useState(false);
-  const [isRestoring, setIsRestoring] = useState(false);
 
   // Fetch game state from API (includes mode info) - avec protection contre les réinitialisations
+  const username = user?.username;
   const fetchGameState = useCallback(async () => {
     try {
       const response = await fetch(API_BASE);
@@ -86,9 +117,9 @@ export function CryptexGame() {
       }
       
       // Also fetch player state to get hasFoundCurrentRound
-      if (user?.username) {
+      if (username) {
         try {
-          const playerResponse = await fetch(`${API_BASE}/player/${encodeURIComponent(user.username)}`);
+          const playerResponse = await fetch(`${API_BASE}/player/${encodeURIComponent(username)}`);
           if (playerResponse.ok) {
             const playerData = await playerResponse.json();
             if (playerData.hasFoundCurrentRound !== undefined) {
@@ -109,74 +140,36 @@ export function CryptexGame() {
     } finally {
       setIsLoadingRounds(false);
     }
-  }, [user?.username]);
+  }, [username]);
 
-  // Fetch initial SEULEMENT - pas de refresh automatique pendant le jeu
-  // Une fois dans le jeu, on reste stable pour éviter les interruptions
-  useEffect(() => {
-    // Fetch initial seulement
-    fetchGameState();
-    // PAS de visibilitychange listener - on reste stable pendant le jeu
-  }, [fetchGameState]);
-
-  // Track current round ID to only reset when it actually changes
-  const [lastRoundId, setLastRoundId] = useState<number | null>(null);
-  const [lastGameMode, setLastGameMode] = useState<'free' | 'controlled' | null>(null);
-  const [lastWheelCount, setLastWheelCount] = useState<number>(6);
-
-  // Initialiser les roues quand le round est disponible
-  useEffect(() => {
-    if (round && wheels.length !== wheelCount) {
-      setWheels(Array(wheelCount).fill('A'));
-      setWheelResults(Array(wheelCount).fill(null));
-      setLastWheelCount(wheelCount);
+  // Réinitialise les roues quand la manche (ou sa longueur) change réellement,
+  // pas à chaque rafraîchissement du polling (ajustement d'état pendant le rendu).
+  const roundKey = gameInfo.gameMode === 'controlled' ? gameInfo.currentRound : (round?.id ?? null);
+  const [tracked, setTracked] = useState<{ roundKey: number | null; wheelCount: number }>({
+    roundKey: null,
+    wheelCount: 6,
+  });
+  const roundChanged = roundKey !== null && roundKey !== tracked.roundKey;
+  const wheelCountChanged = wheelCount !== tracked.wheelCount;
+  if (roundChanged || wheelCountChanged || (round && wheels.length !== wheelCount)) {
+    setTracked({ roundKey: roundKey ?? tracked.roundKey, wheelCount });
+    setWheels(Array(wheelCount).fill('A'));
+    setWheelResults(Array(wheelCount).fill(null));
+    if (roundChanged || wheelCountChanged) {
+      setShowSuccess(false);
+      setHasFoundCurrentRound(false);
+      setElapsed(0);
     }
-  }, [round, wheelCount, wheels.length]);
+  }
 
-  // Reset when round actually changes (not just when reference updates from polling)
+  // Chronomètre de la manche : redémarre à chaque nouvelle manche
   useEffect(() => {
-    const roundId = gameInfo.gameMode === 'controlled' 
-      ? gameInfo.currentRound 
-      : (round?.id ?? null);
-    
-    // Only reset if the round ID OR game mode OR wheel count actually changed
-    const roundChanged = roundId !== null && roundId !== lastRoundId;
-    const modeChanged = gameInfo.gameMode !== lastGameMode;
-    const wheelCountChanged = wheelCount !== lastWheelCount;
-    
-    if (roundChanged || modeChanged || wheelCountChanged) {
-      setLastRoundId(roundId);
-      setLastGameMode(gameInfo.gameMode);
-      setLastWheelCount(wheelCount);
-      
-      // Seulement reset si on change vraiment de round ou de taille (pas juste un refresh)
-      if (roundChanged || wheelCountChanged) {
-        setWheels(Array(wheelCount).fill('A'));
-        setWheelResults(Array(wheelCount).fill(null));
-        setShowSuccess(false);
-        setHasFoundCurrentRound(false);
-        setStartTime(Date.now());
-      }
-    }
-  }, [gameInfo.currentRound, gameInfo.gameMode, round?.id, wheelCount, lastRoundId, lastGameMode, lastWheelCount]);
-
-  // Timer
-  useEffect(() => {
+    roundStartRef.current = Date.now();
     const timer = setInterval(() => {
-      setElapsed(Math.floor((Date.now() - startTime) / 1000));
+      setElapsed(Math.floor((Date.now() - roundStartRef.current) / 1000));
     }, 1000);
     return () => clearInterval(timer);
-  }, [startTime]);
-
-  // Si pas de session mais on a un user et accessCode, essayer de restaurer
-  useEffect(() => {
-    if (!session && user && accessCode && !isRestoring) {
-      setIsRestoring(true);
-      checkReconnect().finally(() => {
-        setIsRestoring(false);
-      });
-    }
-  }, [session, user, accessCode, checkReconnect, isRestoring]);
+  }, [roundKey, wheelCount]);
 
   // Polling TOUJOURS actif pour détecter les changements:
   // - Le lancement d'une manche
@@ -185,12 +178,14 @@ export function CryptexGame() {
   // - La fin de partie
   // - Changement de mode
   useEffect(() => {
-    // Polling plus fréquent (2 secondes) pour une meilleure réactivité
-    const interval = setInterval(() => {
-      fetchGameState();
-    }, 2000);
-    
-    return () => clearInterval(interval);
+    // Premier chargement immédiat, puis polling toutes les 2 secondes
+    const initial = setTimeout(fetchGameState, 0);
+    const interval = setInterval(fetchGameState, 2000);
+
+    return () => {
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
   }, [fetchGameState]);
 
   const formatTime = (seconds: number) => {
@@ -222,7 +217,7 @@ export function CryptexGame() {
       // Check solution via API
       const response = await fetch(`${API_BASE}?action=check`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({
           username: user?.username,
           roundId: round.id,
@@ -243,7 +238,7 @@ export function CryptexGame() {
           // Register completion on server
           await fetch(`${API_BASE}?action=complete-round`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: jsonHeaders(),
             body: JSON.stringify({
               username: user?.username,
               roundId: round.id,
@@ -321,29 +316,6 @@ export function CryptexGame() {
             <Loader2 className="w-6 h-6 text-amber-500 animate-spin" />
           </div>
         </motion.div>
-      </div>
-    );
-  }
-
-  if (!session && user && accessCode) {
-    // Afficher un loader pendant la restauration
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-stone-texture">
-        <div className="torch-glow absolute inset-0 pointer-events-none" />
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 3, repeat: Infinity, ease: 'linear' }}
-          className="w-16 h-16 rounded-full"
-          style={{
-            background: 'conic-gradient(from 0deg, #3d1f08, #8b4513, #d4af37, #8b4513, #3d1f08)',
-            boxShadow: '0 0 30px rgba(212, 175, 55, 0.3)',
-          }}
-        >
-          <div className="w-full h-full rounded-full flex items-center justify-center bg-stone-950/80">
-            <Loader2 className="w-6 h-6 text-amber-500 animate-spin" />
-          </div>
-        </motion.div>
-        <p className="text-amber-400 mt-4">Restauration de la session...</p>
       </div>
     );
   }
@@ -445,28 +417,7 @@ export function CryptexGame() {
         
         {/* Victory particles */}
         {[...Array(20)].map((_, i) => (
-          <motion.div
-            key={i}
-            className="absolute w-2 h-2 rounded-full"
-            style={{
-              background: i % 2 === 0 ? '#d4af37' : '#22c55e',
-              left: `${20 + Math.random() * 60}%`,
-              bottom: '40%',
-            }}
-            initial={{ opacity: 0, y: 0, scale: 0 }}
-            animate={{ 
-              opacity: [0, 1, 1, 0],
-              y: [-50, -150 - Math.random() * 100],
-              scale: [0, 1, 1, 0],
-              x: [0, (Math.random() - 0.5) * 100],
-            }}
-            transition={{
-              duration: 2,
-              delay: i * 0.1,
-              repeat: Infinity,
-              repeatDelay: 3,
-            }}
-          />
+          <CelebrationParticle key={i} index={i} />
         ))}
 
         <motion.div

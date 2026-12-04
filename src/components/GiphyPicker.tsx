@@ -5,6 +5,7 @@ import { Search, X, Loader2, Sparkles } from 'lucide-react';
 // Giphy API - Clé publique pour le développement
 const GIPHY_API_KEY = 'GlVGYHkr3WSBnllca54iNt0yFbjz7L65';
 const GIPHY_API = 'https://api.giphy.com/v1/gifs';
+const TRENDING_URL = `${GIPHY_API}/trending?api_key=${GIPHY_API_KEY}&limit=20&rating=g`;
 
 interface GiphyGif {
   id: string;
@@ -37,20 +38,30 @@ export function GiphyPicker({ isOpen, onClose, onSelect, currentAvatar }: GiphyP
   const [isLoading, setIsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'trending' | 'search'>('trending');
 
-  const fetchTrending = useCallback(async () => {
-    setIsLoading(true);
+  const [wasOpen, setWasOpen] = useState(false);
+
+  // À l'ouverture : afficher le chargement pendant la récupération des tendances
+  if (isOpen !== wasOpen) {
+    setWasOpen(isOpen);
+    if (isOpen) setIsLoading(true);
+  }
+
+  const loadGifs = useCallback(async (url: string) => {
     try {
-      const response = await fetch(
-        `${GIPHY_API}/trending?api_key=${GIPHY_API_KEY}&limit=20&rating=g`
-      );
+      const response = await fetch(url);
       const data = await response.json();
       setGifs(data.data || []);
     } catch (error) {
-      console.error('Failed to fetch trending gifs:', error);
+      console.error('Failed to fetch gifs:', error);
     } finally {
       setIsLoading(false);
     }
   }, []);
+
+  const fetchTrending = useCallback(() => {
+    setIsLoading(true);
+    return loadGifs(TRENDING_URL);
+  }, [loadGifs]);
 
   const searchGifs = useCallback(async (query: string) => {
     if (!query.trim()) {
@@ -73,10 +84,21 @@ export function GiphyPicker({ isOpen, onClose, onSelect, currentAvatar }: GiphyP
   }, [fetchTrending]);
 
   useEffect(() => {
-    if (isOpen) {
-      fetchTrending();
-    }
-  }, [isOpen, fetchTrending]);
+    if (!isOpen) return;
+    let cancelled = false;
+    fetch(TRENDING_URL)
+      .then((response) => response.json())
+      .then((data) => {
+        if (!cancelled) setGifs(data.data || []);
+      })
+      .catch((error) => console.error('Failed to fetch trending gifs:', error))
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     const debounce = setTimeout(() => {

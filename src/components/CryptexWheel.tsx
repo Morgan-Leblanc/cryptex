@@ -29,56 +29,67 @@ export function CryptexWheel({
   const touchStartYRef = useRef(0);
   
   const [isDragging, setIsDragging] = useState(false);
-  const [currentIndex, setCurrentIndex] = useState(
-    LETTERS.indexOf(currentLetter) || 0
-  );
+  const [currentIndex, setCurrentIndex] = useState(() => Math.max(0, LETTERS.indexOf(currentLetter)));
+  // Index courant lisible de façon synchrone : plusieurs changements dans la même frame s'additionnent
+  const indexRef = useRef(currentIndex);
   const [visualOffset, setVisualOffset] = useState(0);
 
-  useEffect(() => {
+  // Suivre la lettre imposée par le parent (ex. remise à zéro des roues)
+  const [prevLetter, setPrevLetter] = useState(currentLetter);
+  if (currentLetter !== prevLetter) {
+    setPrevLetter(currentLetter);
     const idx = LETTERS.indexOf(currentLetter);
     if (idx !== -1 && idx !== currentIndex) {
       setCurrentIndex(idx);
     }
-  }, [currentLetter, currentIndex]);
+  }
+
+  useEffect(() => {
+    indexRef.current = currentIndex;
+  }, [currentIndex]);
 
   // Changer de lettre avec animation fluide
   const changeLetter = useCallback((direction: number) => {
     if (isLocked) return;
-    const newIndex = (currentIndex + direction + LETTERS.length) % LETTERS.length;
+    const newIndex = (indexRef.current + direction + LETTERS.length) % LETTERS.length;
+    indexRef.current = newIndex;
     setCurrentIndex(newIndex);
     onChange(LETTERS[newIndex]);
-  }, [currentIndex, isLocked, onChange]);
+  }, [isLocked, onChange]);
 
   // Animation d'inertie - optimisée pour mobile
   const animateInertia = useCallback(() => {
-    const friction = 0.94; // Friction légèrement réduite pour plus de fluidité
-    const minVelocity = 0.3; // Seuil réduit pour continuer plus longtemps
+    const step = () => {
+      const friction = 0.94; // Friction légèrement réduite pour plus de fluidité
+      const minVelocity = 0.3; // Seuil réduit pour continuer plus longtemps
     
-    velocityRef.current *= friction;
+      velocityRef.current *= friction;
     
-    if (Math.abs(velocityRef.current) > minVelocity) {
-      accumulatorRef.current += velocityRef.current;
+      if (Math.abs(velocityRef.current) > minVelocity) {
+        accumulatorRef.current += velocityRef.current;
       
-      // Calculer combien de lettres on a "scrollé"
-      const lettersMoved = Math.floor(accumulatorRef.current / LETTER_HEIGHT);
-      if (lettersMoved !== 0) {
-        accumulatorRef.current -= lettersMoved * LETTER_HEIGHT;
+        // Calculer combien de lettres on a "scrollé"
+        const lettersMoved = Math.floor(accumulatorRef.current / LETTER_HEIGHT);
+        if (lettersMoved !== 0) {
+          accumulatorRef.current -= lettersMoved * LETTER_HEIGHT;
         
-        // Changer les lettres une par une
-        for (let i = 0; i < Math.abs(lettersMoved); i++) {
-          changeLetter(lettersMoved > 0 ? 1 : -1);
+          // Changer les lettres une par une
+          for (let i = 0; i < Math.abs(lettersMoved); i++) {
+            changeLetter(lettersMoved > 0 ? 1 : -1);
+          }
         }
+      
+        // Offset visuel pour le smooth scrolling - plus fluide
+        setVisualOffset(-accumulatorRef.current * 0.7);
+      
+        animationRef.current = requestAnimationFrame(step);
+      } else {
+        velocityRef.current = 0;
+        accumulatorRef.current = 0;
+        setVisualOffset(0);
       }
-      
-      // Offset visuel pour le smooth scrolling - plus fluide
-      setVisualOffset(-accumulatorRef.current * 0.7);
-      
-      animationRef.current = requestAnimationFrame(animateInertia);
-    } else {
-      velocityRef.current = 0;
-      accumulatorRef.current = 0;
-      setVisualOffset(0);
-    }
+    };
+    step();
   }, [changeLetter]);
 
   // Démarrer le drag

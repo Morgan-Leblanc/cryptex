@@ -7,8 +7,7 @@ import { useGameStore } from '../stores/gameStore';
 const mysterySymbols = ['𓂀', '𓃭', '𓆣', '𓇳', '𓊽', '𓋹', '𓌙', '𓍯'];
 
 function DustParticle({ delay }: { delay: number }) {
-  const x = Math.random() * 100;
-  const size = 2 + Math.random() * 3;
+  const [{ x, size }] = useState(() => ({ x: Math.random() * 100, size: 2 + Math.random() * 3 }));
   
   return (
     <motion.div

@@ -35,8 +35,8 @@ describe('logique de jeu', () => {
 
   it('une nouvelle partie expire 48h plus tard avec un code en majuscules', () => {
     const now = new Date('2026-01-01T00:00:00Z');
-    const game = createNewGame('abcd', 'sess', now);
-    expect(game.accessCode).toBe('ABCD');
+    const game = createNewGame('abcd12', 'sess', now);
+    expect(game.accessCode).toBe('ABCD12');
     expect(game.expiresAt).toBe('2026-01-03T00:00:00.000Z');
     expect(isExpired(game, new Date('2026-01-02T23:59:59Z'))).toBe(false);
     expect(isExpired(game, new Date('2026-01-03T00:00:01Z'))).toBe(true);
