@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { CodeEntry } from './components/CodeEntry';
 import { Login } from './components/Login';
 import { CryptexGame } from './components/CryptexGame';
@@ -9,7 +9,7 @@ import { WaitingRoom } from './components/WaitingRoom';
 import { GameEnded } from './components/GameEnded';
 import { useGameStore } from './stores/gameStore';
 import { useGameSync } from './hooks/useGameSync';
-import { Loader2 } from 'lucide-react';
+import { LoadingScreen } from './components/LoadingScreen';
 
 function App() {
   const { isAuthenticated, session, isAdmin, isWaitingForStart, gameEnded, user, accessCode, checkReconnect } = useGameStore();
@@ -40,14 +40,7 @@ function App() {
   const renderView = () => {
     // Si pas encore hydraté, on attend
     if (!isHydrated || isReconnecting) {
-      return (
-        <div className="min-h-screen flex items-center justify-center bg-stone-950">
-          <div className="text-center">
-            <Loader2 className="w-8 h-8 text-amber-500 animate-spin mx-auto mb-4" />
-            <p className="text-amber-700">Chargement...</p>
-          </div>
-        </div>
-      );
+      return <LoadingScreen label={isReconnecting ? 'Reconnexion à la partie…' : 'Chargement…'} />;
     }
 
     // Pas authentifié → écran de code
@@ -102,7 +95,9 @@ function App() {
     return 'game';
   })();
 
+  // reducedMotion="user" : framer-motion coupe les animations de transformation si l'OS le demande
   return (
+    <MotionConfig reducedMotion="user">
     <AnimatePresence mode="wait">
       <motion.div
         key={viewKey}
@@ -115,6 +110,7 @@ function App() {
         {renderView()}
       </motion.div>
     </AnimatePresence>
+    </MotionConfig>
   );
 }
 
