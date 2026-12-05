@@ -1,15 +1,19 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useId, type CSSProperties } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Trophy,
   RotateCcw,
   Clock,
   LogOut,
-  Zap,
   Check,
   Loader2,
+  Lightbulb,
+  AlertCircle,
+  WifiOff,
 } from 'lucide-react';
 import { CryptexWheel } from './CryptexWheel';
+import { ConfirmDialog } from './ConfirmDialog';
+import { LoadingScreen } from './LoadingScreen';
 import { useGameStore } from '../stores/gameStore';
 import { API_BASE, jsonHeaders } from '../lib/api';
 
@@ -40,6 +44,7 @@ function CelebrationParticle({ index }: { index: number }) {
   return (
     <motion.div
       className="absolute w-2 h-2 rounded-full"
+      aria-hidden="true"
       style={{
         background: index % 2 === 0 ? '#d4af37' : '#22c55e',
         left: `${left}%`,
@@ -62,87 +67,98 @@ function CelebrationParticle({ index }: { index: number }) {
   );
 }
 
+type Feedback = { kind: 'wrong' | 'error'; message: string } | null;
+
+/** Nombre d'échecs de synchronisation consécutifs avant d'avertir le joueur. */
+const SYNC_WARNING_AFTER = 2;
+
+const titleStyle = {
+  background: 'linear-gradient(180deg, #f5ede0 0%, #d4af37 100%)',
+  WebkitBackgroundClip: 'text',
+  WebkitTextFillColor: 'transparent',
+} as const;
+
 export function CryptexGame() {
   const { session, user, completeRound, logout, accessCode, markGameEnded } = useGameStore();
-  
+
   const [rounds, setRounds] = useState<RoundConfig[]>([]);
   const [isLoadingRounds, setIsLoadingRounds] = useState(true);
   const [gameInfo, setGameInfo] = useState<GameInfo>({ gameMode: 'free', currentRound: 0, roundActive: false });
   const [hasFoundCurrentRound, setHasFoundCurrentRound] = useState(false);
-  
+  const [syncFailures, setSyncFailures] = useState(0);
+  const [confirmQuit, setConfirmQuit] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback>(null);
+  const [shakeKey, setShakeKey] = useState(0);
+  const wheelRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const helpId = useId();
+
   // En mode contrôlé, utiliser currentRound du serveur; sinon utiliser session
-  const currentRoundIndex = gameInfo.gameMode === 'controlled' 
-    ? (gameInfo.currentRound - 1) 
+  const currentRoundIndex = gameInfo.gameMode === 'controlled'
+    ? (gameInfo.currentRound - 1)
     : (session?.currentRound ?? 0);
   const round = rounds[currentRoundIndex];
 
-  // Déterminer le nombre de roues basé sur la solution actuelle
-  // Utiliser solutionLength si disponible (pour les joueurs), sinon solution.length (pour admin)
+  // Nombre de roues : solutionLength (joueurs) ou solution.length (admin)
   const wheelCount = round?.solutionLength || round?.solution?.length || 6;
-  
+
   const [wheels, setWheels] = useState<string[]>(() => Array(6).fill('A'));
   const [isChecking, setIsChecking] = useState(false);
   const roundStartRef = useRef(0);
   const [elapsed, setElapsed] = useState(0);
   const [wheelResults, setWheelResults] = useState<(boolean | null)[]>(() => Array(6).fill(null));
   const [showSuccess, setShowSuccess] = useState(false);
+  const [solvedIn, setSolvedIn] = useState(0);
 
-  // Fetch game state from API (includes mode info) - avec protection contre les réinitialisations
+  // État serveur (mode, manche, indices) + état du joueur
   const username = user?.username;
   const fetchGameState = useCallback(async () => {
     try {
       const response = await fetch(API_BASE);
-      if (response.ok) {
-        const data = await response.json();
+      if (!response.ok) {
+        setSyncFailures((n) => n + 1);
+        return;
+      }
+      const data = await response.json();
+      setSyncFailures(0);
 
-        // Partie terminée ou supprimée par l'admin : plus de code, partie inactive ou nouvelle partie
-        if (!data.accessCode || data.isActive === false || (accessCode && data.accessCode !== accessCode)) {
-          markGameEnded();
-          return;
-        }
-        
-        // Mettre à jour les rounds avec les indices révélés
-        // TOUJOURS mettre à jour pour garantir la synchronisation
-        const newRounds = data.rounds || [];
-        const revealedHintsData = data.revealedHints || [];
-        
-        // Enrichir les rounds avec le nombre d'indices révélés
-        const enrichedRounds = newRounds.map((r: RoundConfig, i: number) => ({
+      // Partie terminée ou supprimée par l'admin : plus de code, partie inactive ou nouvelle partie
+      if (!data.accessCode || data.isActive === false || (accessCode && data.accessCode !== accessCode)) {
+        markGameEnded();
+        return;
+      }
+
+      const newRounds = data.rounds || [];
+      const revealedHintsData = data.revealedHints || [];
+      setRounds(
+        newRounds.map((r: RoundConfig, i: number) => ({
           ...r,
           revealedHints: revealedHintsData[i] || 0,
-        }));
-        
-        setRounds(enrichedRounds);
-        
-        // TOUJOURS mettre à jour gameInfo pour garantir la synchronisation
-        setGameInfo({
-          gameMode: data.gameMode || 'free',
-          currentRound: data.currentRound || 0,
-          roundActive: data.roundActive ?? false,
-        });
-      }
-      
-      // Also fetch player state to get hasFoundCurrentRound
+        })),
+      );
+      setGameInfo({
+        gameMode: data.gameMode || 'free',
+        currentRound: data.currentRound || 0,
+        roundActive: data.roundActive ?? false,
+      });
+
       if (username) {
         try {
           const playerResponse = await fetch(`${API_BASE}/player/${encodeURIComponent(username)}`);
           if (playerResponse.ok) {
             const playerData = await playerResponse.json();
             if (playerData.hasFoundCurrentRound !== undefined) {
-              setHasFoundCurrentRound(prev => {
-                // Ne mettre à jour que si ça a changé
-                return prev !== playerData.hasFoundCurrentRound 
-                  ? playerData.hasFoundCurrentRound 
-                  : prev;
-              });
+              setHasFoundCurrentRound((prev) =>
+                prev !== playerData.hasFoundCurrentRound ? playerData.hasFoundCurrentRound : prev,
+              );
             }
           }
         } catch {
-          // Ignorer les erreurs de player endpoint
+          // L'état joueur est secondaire : l'état de partie suffit à afficher l'énigme
         }
       }
     } catch (error) {
       console.error('Failed to fetch game state:', error);
+      setSyncFailures((n) => n + 1);
     } finally {
       setIsLoadingRounds(false);
     }
@@ -165,6 +181,7 @@ export function CryptexGame() {
       setShowSuccess(false);
       setHasFoundCurrentRound(false);
       setElapsed(0);
+      setFeedback(null);
     }
   }
 
@@ -177,17 +194,10 @@ export function CryptexGame() {
     return () => clearInterval(timer);
   }, [roundKey, wheelCount]);
 
-  // Polling TOUJOURS actif pour détecter les changements:
-  // - Le lancement d'une manche
-  // - La révélation d'un indice  
-  // - Le passage à la manche suivante
-  // - La fin de partie
-  // - Changement de mode
+  // Polling : lancement de manche, indices, manche suivante, fin de partie, changement de mode
   useEffect(() => {
-    // Premier chargement immédiat, puis polling toutes les 2 secondes
     const initial = setTimeout(fetchGameState, 0);
     const interval = setInterval(fetchGameState, 2000);
-
     return () => {
       clearTimeout(initial);
       clearInterval(interval);
@@ -202,140 +212,135 @@ export function CryptexGame() {
 
   const handleWheelChange = useCallback((index: number, letter: string) => {
     setWheels((prev) => {
-      const newWheels = [...prev];
-      newWheels[index] = letter;
-      return newWheels;
+      const next = [...prev];
+      next[index] = letter;
+      return next;
     });
     setWheelResults((prev) => {
-      const newResults = [...prev];
-      newResults[index] = null;
-      return newResults;
+      if (prev[index] === null) return prev;
+      const next = [...prev];
+      next[index] = null;
+      return next;
     });
+    setFeedback((prev) => (prev?.kind === 'wrong' ? null : prev));
+  }, []);
+
+  const focusWheel = useCallback((index: number) => {
+    const target = wheelRefs.current[Math.max(0, Math.min(index, wheelRefs.current.length - 1))];
+    target?.focus();
   }, []);
 
   const checkSolution = async () => {
-    if (!round) return;
-    
+    if (!round || isChecking || showSuccess) return;
+
     setIsChecking(true);
+    setFeedback(null);
     const attempt = wheels.join('');
 
     try {
-      // Check solution via API
       const response = await fetch(`${API_BASE}?action=check`, {
         method: 'POST',
         headers: jsonHeaders(),
-        body: JSON.stringify({
-          username: user?.username,
-          roundId: round.id,
-          solution: attempt,
-        }),
+        body: JSON.stringify({ username: user?.username, roundId: round.id, solution: attempt }),
       });
 
       if (response.ok) {
         const data = await response.json();
-        
+
         if (data.correct && data.solution) {
-          // Show correct letters
           const solution = data.solution;
-          const results = wheels.map((letter, i) => letter === solution[i]);
-          setWheelResults(results);
+          setWheelResults(wheels.map((letter, i) => letter === solution[i]));
+          const timeSeconds = elapsed;
+          setSolvedIn(timeSeconds);
           setShowSuccess(true);
 
-          // Register completion on server
           await fetch(`${API_BASE}?action=complete-round`, {
             method: 'POST',
             headers: jsonHeaders(),
-            body: JSON.stringify({
-              username: user?.username,
-              roundId: round.id,
-              timeSeconds: elapsed,
-            }),
+            body: JSON.stringify({ username: user?.username, roundId: round.id, timeSeconds }),
           });
 
-          // Rafraîchir l'état après avoir complété
           fetchGameState();
 
           if (gameInfo.gameMode === 'controlled') {
-            // Mode contrôlé: marquer comme trouvé, attendre la prochaine manche
             setHasFoundCurrentRound(true);
           } else {
-            // Mode libre: passer à la manche suivante après 2 secondes
+            // Mode libre : manche suivante après la célébration (temps conservé pour le bilan final)
             setTimeout(() => {
-              completeRound(currentRoundIndex, 0);
-              fetchGameState(); // Rafraîchir après changement de round
+              completeRound(currentRoundIndex, timeSeconds);
+              fetchGameState();
             }, 2000);
           }
         } else {
-          // Mauvaise réponse
-          const currentWheelCount = round?.solutionLength || round?.solution?.length || 6;
-          setWheelResults(Array(currentWheelCount).fill(false));
+          setShakeKey((k) => k + 1);
+          setFeedback({ kind: 'wrong', message: `« ${attempt} » n'ouvre pas le cryptex. Modifiez les roues et réessayez.` });
         }
       } else {
-        // Erreur API - rafraîchir l'état du jeu pour resynchroniser
-        console.error('Check solution failed:', response.status);
+        let errorCode: string | undefined;
         try {
-          const errorData = await response.json();
-          console.error('Error details:', errorData);
-          // Si le round n'est pas actif ou pas le bon, rafraîchir
-          if (errorData.error === 'Round not active yet' || errorData.error === 'Not the current round') {
-            fetchGameState();
-          }
+          errorCode = (await response.json()).error;
         } catch {
-          // Ignorer les erreurs de parsing
+          // Corps illisible : message générique
         }
-        const currentWheelCount = round?.solutionLength || round?.solution?.length || 6;
-        setWheelResults(Array(currentWheelCount).fill(false));
+        if (errorCode === 'Round not active yet' || errorCode === 'Not the current round') {
+          setFeedback({ kind: 'error', message: "Cette épreuve n'est plus ouverte. Synchronisation avec le gardien…" });
+          fetchGameState();
+        } else {
+          setFeedback({ kind: 'error', message: 'La vérification a échoué. Réessayez dans un instant.' });
+        }
       }
     } catch (error) {
       console.error('Failed to check solution:', error);
+      setFeedback({ kind: 'error', message: 'Connexion impossible. Vérifiez votre réseau puis validez à nouveau.' });
     } finally {
-      setTimeout(() => {
-        setIsChecking(false);
-      }, 800);
+      setIsChecking(false);
     }
   };
 
   const resetWheels = () => {
-    const currentWheelCount = round?.solutionLength || round?.solution?.length || 6;
-    setWheels(Array(currentWheelCount).fill('A'));
-    setWheelResults(Array(currentWheelCount).fill(null));
+    setWheels(Array(wheelCount).fill('A'));
+    setWheelResults(Array(wheelCount).fill(null));
+    setFeedback(null);
+    focusWheel(0);
   };
 
-  const handleLogout = async () => {
-    await logout();
-  };
+  const quitDialog = (
+    <ConfirmDialog
+      open={confirmQuit}
+      title="Quitter la partie ?"
+      description="Votre progression locale sera effacée. Une fois la partie lancée, vous ne pourrez plus la rejoindre."
+      confirmLabel="Quitter la partie"
+      cancelLabel="Continuer à jouer"
+      onConfirm={() => {
+        setConfirmQuit(false);
+        void logout();
+      }}
+      onCancel={() => setConfirmQuit(false)}
+    />
+  );
+
+  const syncBanner = syncFailures >= SYNC_WARNING_AFTER && (
+    <div
+      role="status"
+      className="relative z-30 flex items-center justify-center gap-2 bg-red-950/90 border-b border-red-800 px-4 py-2 text-sm text-red-100"
+    >
+      <WifiOff className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+      Connexion au gardien perdue, nouvelle tentative en cours…
+    </div>
+  );
 
   if (isLoadingRounds) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-stone-texture">
-        <div className="torch-glow absolute inset-0 pointer-events-none" />
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 3, repeat: Infinity, ease: 'linear' }}
-          className="w-16 h-16 rounded-full"
-          style={{
-            background: 'conic-gradient(from 0deg, #3d1f08, #8b4513, #d4af37, #8b4513, #3d1f08)',
-            boxShadow: '0 0 30px rgba(212, 175, 55, 0.3)',
-          }}
-        >
-          <div className="w-full h-full rounded-full flex items-center justify-center bg-stone-950/80">
-            <Loader2 className="w-6 h-6 text-amber-500 animate-spin" />
-          </div>
-        </motion.div>
-      </div>
-    );
+    return <LoadingScreen label="Ouverture du cryptex…" />;
   }
 
-  // Si vraiment pas de user, alors on peut afficher l'erreur
   if (!user) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-6 bg-stone-texture">
-        <div className="torch-glow absolute inset-0 pointer-events-none" />
-        <div className="text-center">
-          <p className="text-amber-400 mb-4">Session expirée ou invalide</p>
+        <div className="text-center" role="alert">
+          <p className="text-amber-300 mb-4">Session expirée ou invalide</p>
           <button
-            onClick={handleLogout}
-            className="px-6 py-3 rounded-lg bg-amber-600 text-stone-900 font-display font-semibold"
+            onClick={() => void logout()}
+            className="min-h-11 px-6 rounded-lg bg-amber-500 text-stone-950 font-display font-semibold hover:bg-amber-400"
           >
             Retour à l'accueil
           </button>
@@ -344,13 +349,16 @@ export function CryptexGame() {
     );
   }
 
+  const quitButtonClass =
+    'inline-flex min-h-11 items-center gap-2 px-5 rounded-lg bg-stone-900/80 border border-stone-600 text-stone-300 hover:text-red-300 hover:border-red-700 transition-colors font-display text-sm';
+
   if (gameInfo.gameMode === 'controlled' && (!gameInfo.roundActive || gameInfo.currentRound === 0)) {
+    const firstRound = gameInfo.currentRound === 0;
     return (
-      <div className="min-h-screen min-h-[100dvh] flex flex-col items-center justify-center p-6 bg-stone-texture relative overflow-hidden">
-        <div className="torch-glow absolute inset-0 pointer-events-none" />
-        
-        {/* Animated mystical rings */}
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+      <div className="min-h-screen min-h-[100dvh] flex flex-col bg-stone-texture relative overflow-hidden">
+        {syncBanner}
+        <div className="torch-glow absolute inset-0 pointer-events-none" aria-hidden="true" />
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none" aria-hidden="true">
           {[...Array(3)].map((_, i) => (
             <motion.div
               key={i}
@@ -362,449 +370,281 @@ export function CryptexGame() {
           ))}
         </div>
 
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="relative z-10 text-center max-w-md"
-        >
+        <main className="flex-1 flex items-center justify-center p-6">
           <motion.div
-            animate={{ scale: [1, 1.05, 1] }}
-            transition={{ duration: 3, repeat: Infinity }}
-            className="relative w-24 h-24 mx-auto mb-6"
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="relative z-10 text-center max-w-md"
+            role="status"
           >
-            <div 
-              className="w-full h-full rounded-full flex items-center justify-center"
-              style={{
-                background: 'conic-gradient(from 0deg, #3d1f08, #8b4513, #cd7f32, #8b4513, #3d1f08)',
-                boxShadow: '0 0 40px rgba(212, 175, 55, 0.25)',
-              }}
-            >
-              <div 
-                className="w-16 h-16 rounded-full flex items-center justify-center"
-                style={{ background: 'radial-gradient(circle at 30% 30%, #2a2418, #0f0d0a)' }}
+            <div className="relative w-24 h-24 mx-auto mb-6" aria-hidden="true">
+              <div
+                className="w-full h-full rounded-full flex items-center justify-center"
+                style={{
+                  background: 'conic-gradient(from 0deg, #3d1f08, #8b4513, #cd7f32, #8b4513, #3d1f08)',
+                  boxShadow: '0 0 40px rgba(212, 175, 55, 0.25)',
+                }}
               >
-                <Clock className="w-8 h-8 text-amber-500" />
+                <div
+                  className="w-16 h-16 rounded-full flex items-center justify-center"
+                  style={{ background: 'radial-gradient(circle at 30% 30%, #2a2418, #0f0d0a)' }}
+                >
+                  <Clock className="w-8 h-8 text-amber-400" />
+                </div>
               </div>
             </div>
+
+            <h1 className="font-display text-2xl sm:text-3xl font-bold mb-3 tracking-wide" style={titleStyle}>
+              {firstRound ? 'La partie a commencé' : `Épreuve ${gameInfo.currentRound} terminée`}
+            </h1>
+            <p className="text-amber-200/90 mb-2 font-body">
+              {firstRound
+                ? 'Le gardien va ouvrir la première énigme.'
+                : 'Le gardien va ouvrir la prochaine énigme.'}
+            </p>
+            <p className="flex items-center justify-center gap-2 text-sm text-amber-500 mb-8">
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              L'énigme s'affichera ici automatiquement
+            </p>
+            <button onClick={() => setConfirmQuit(true)} className={quitButtonClass}>
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+              Quitter la partie
+            </button>
           </motion.div>
-          
-          <h2 
-            className="font-display text-2xl sm:text-3xl font-bold mb-3 tracking-wide"
-            style={{
-              background: 'linear-gradient(180deg, #f5ede0 0%, #d4af37 100%)',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-            }}
-          >
-            {gameInfo.currentRound === 0 ? "Les rouages s'activent..." : `Épreuve ${gameInfo.currentRound} accomplie`}
-          </h2>
-          <p className="text-amber-600/80 mb-8 font-body italic">
-            {gameInfo.currentRound === 0 
-              ? "Le gardien prépare la première énigme..." 
-              : "Le gardien prépare la prochaine énigme..."
-            }
-          </p>
-          <button
-            onClick={handleLogout}
-            className="px-5 py-2.5 rounded-lg bg-stone-900/80 border border-stone-700 text-stone-400 hover:text-red-400 hover:border-red-800 transition-all font-display text-sm uppercase tracking-wider"
-          >
-            <LogOut className="w-4 h-4 inline mr-2" />
-            Abandonner
-          </button>
-        </motion.div>
+        </main>
+        {quitDialog}
       </div>
     );
   }
 
   if (gameInfo.gameMode === 'controlled' && hasFoundCurrentRound) {
     return (
-      <div className="min-h-screen min-h-[100dvh] flex flex-col items-center justify-center p-6 bg-stone-texture relative overflow-hidden">
-        <div className="torch-glow absolute inset-0 pointer-events-none" />
-        
-        {/* Victory particles */}
+      <div className="min-h-screen min-h-[100dvh] flex flex-col bg-stone-texture relative overflow-hidden">
+        {syncBanner}
+        <div className="torch-glow absolute inset-0 pointer-events-none" aria-hidden="true" />
         {[...Array(20)].map((_, i) => (
           <CelebrationParticle key={i} index={i} />
         ))}
 
-        <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          className="relative z-10 text-center max-w-md"
-        >
+        <main className="flex-1 flex items-center justify-center p-6">
           <motion.div
-            initial={{ rotate: 0, scale: 0 }}
-            animate={{ rotate: [0, 10, -10, 5, 0], scale: 1 }}
-            transition={{ duration: 0.8 }}
-            className="relative w-28 h-28 mx-auto mb-6"
+            initial={{ opacity: 0, scale: 0.9 }}
+            animate={{ opacity: 1, scale: 1 }}
+            className="relative z-10 text-center max-w-md"
+            role="status"
           >
-            <div 
-              className="w-full h-full rounded-full flex items-center justify-center"
-              style={{
-                background: 'conic-gradient(from 0deg, #166534, #22c55e, #4ade80, #22c55e, #166534)',
-                boxShadow: '0 0 50px rgba(34, 197, 94, 0.4)',
-              }}
+            <motion.div
+              initial={{ scale: 0 }}
+              animate={{ scale: 1 }}
+              transition={{ duration: 0.5 }}
+              className="relative w-28 h-28 mx-auto mb-6"
+              aria-hidden="true"
             >
-              <div 
-                className="w-20 h-20 rounded-full flex items-center justify-center"
-                style={{ background: 'radial-gradient(circle at 30% 30%, #166534, #052e16)' }}
+              <div
+                className="w-full h-full rounded-full flex items-center justify-center"
+                style={{
+                  background: 'conic-gradient(from 0deg, #166534, #22c55e, #4ade80, #22c55e, #166534)',
+                  boxShadow: '0 0 50px rgba(34, 197, 94, 0.4)',
+                }}
               >
-                <Trophy className="w-10 h-10 text-green-300" />
+                <div
+                  className="w-20 h-20 rounded-full flex items-center justify-center"
+                  style={{ background: 'radial-gradient(circle at 30% 30%, #166534, #052e16)' }}
+                >
+                  <Trophy className="w-10 h-10 text-green-300" />
+                </div>
               </div>
-            </div>
+            </motion.div>
+
+            <h1 className="font-display text-3xl font-bold text-green-400 mb-2 tracking-wide">
+              Épreuve {gameInfo.currentRound} résolue
+            </h1>
+            <p className="text-amber-100 mb-6 text-lg font-body">
+              Bravo ! Le gardien ouvrira l'épreuve suivante quand tout le monde sera prêt.
+            </p>
+            <p className="flex items-center justify-center gap-2 text-amber-400 text-sm">
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              En attente du gardien
+            </p>
           </motion.div>
-          
-          <motion.h2 
-            initial={{ y: 20, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.3 }}
-            className="font-display text-3xl font-bold text-green-400 mb-2 tracking-wide"
-          >
-            Victoire !
-          </motion.h2>
-          <motion.p 
-            initial={{ y: 20, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.4 }}
-            className="text-amber-100 mb-2 text-lg"
-          >
-            Épreuve {gameInfo.currentRound} résolue !
-          </motion.p>
-          <motion.p 
-            initial={{ y: 20, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            transition={{ delay: 0.5 }}
-            className="text-amber-600/80 font-body italic mb-6"
-          >
-            Le gardien prépare la suite de votre quête...
-          </motion.p>
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.8 }}
-            className="flex items-center justify-center gap-2 text-amber-700"
-          >
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span className="text-sm font-body">En attente du gardien</span>
-          </motion.div>
-        </motion.div>
+        </main>
       </div>
     );
   }
 
   if (!round) {
-    // Afficher un écran de chargement au lieu d'un écran noir
     return (
-      <div className="min-h-screen min-h-[100dvh] flex flex-col items-center justify-center p-6 bg-stone-texture relative overflow-hidden">
-        <div className="torch-glow absolute inset-0 pointer-events-none" />
-        
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="text-center"
-        >
-          <motion.div
-            animate={{ rotate: 360 }}
-            transition={{ duration: 3, repeat: Infinity, ease: 'linear' }}
-            className="w-20 h-20 mx-auto mb-6 rounded-full"
-            style={{
-              background: 'conic-gradient(from 0deg, #3d1f08, #8b4513, #d4af37, #8b4513, #3d1f08)',
-              boxShadow: '0 0 40px rgba(212, 175, 55, 0.3)',
-            }}
-          >
-            <div className="w-full h-full rounded-full flex items-center justify-center bg-stone-950/80">
-              <Loader2 className="w-8 h-8 text-amber-500 animate-spin" />
-            </div>
-          </motion.div>
-          
-          <h2 
-            className="font-display text-xl sm:text-2xl font-bold mb-2 tracking-wide"
-            style={{
-              background: 'linear-gradient(180deg, #f5ede0 0%, #d4af37 100%)',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-            }}
-          >
-            Préparation des épreuves...
-          </h2>
-          <p className="text-amber-600/80 font-body mb-6">
-            Les rouages du cryptex s'activent
-          </p>
-          
-          <button
-            onClick={() => fetchGameState()}
-            className="px-5 py-2.5 rounded-lg font-display text-sm uppercase tracking-wider transition-all"
-            style={{
-              background: 'linear-gradient(135deg, #8b6914 0%, #6b4f0f 100%)',
-              boxShadow: '0 4px 15px rgba(139, 105, 20, 0.3)',
-            }}
-          >
-            <span className="text-amber-100">Réessayer</span>
-          </button>
-        </motion.div>
+      <div className="min-h-screen min-h-[100dvh] flex flex-col bg-stone-texture relative overflow-hidden">
+        {syncBanner}
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="text-center" role="status">
+            <Loader2 className="w-10 h-10 mx-auto mb-4 text-amber-400 animate-spin" aria-hidden="true" />
+            <h1 className="font-display text-xl sm:text-2xl font-bold mb-2 tracking-wide" style={titleStyle}>
+              Préparation des épreuves…
+            </h1>
+            <p className="text-amber-200/90 font-body mb-6">Les énigmes arrivent du serveur.</p>
+            <button
+              onClick={() => fetchGameState()}
+              className="min-h-11 px-5 rounded-lg font-display text-sm border border-amber-600 text-amber-200 hover:bg-amber-900/40"
+            >
+              Réessayer
+            </button>
+          </div>
+        </main>
       </div>
     );
   }
 
+  const revealedHints = round.hints ?? [];
+  const wheelStyle = {
+    '--wheel-w': `min(4.25rem, calc((100vw - 2.75rem - ${wheels.length - 1} * 0.375rem) / ${wheels.length}))`,
+  } as CSSProperties;
+
   return (
     <div className="min-h-screen min-h-[100dvh] flex flex-col relative overflow-hidden bg-stone-texture">
-      {/* Torch glow effect */}
-      <div className="torch-glow absolute inset-0 pointer-events-none" />
+      <div className="torch-glow absolute inset-0 pointer-events-none" aria-hidden="true" />
 
-      {/* Decorative corner runes */}
-      <div className="absolute top-4 left-4 text-2xl text-amber-700/20 hidden sm:block">𓊽</div>
-      <div className="absolute top-4 right-4 text-2xl text-amber-700/20 hidden sm:block">𓋹</div>
-
-      {/* Header */}
-      <header className="relative z-10 p-3 sm:p-4 border-b border-amber-900/30 bg-stone-950/50 backdrop-blur-sm">
-        <div className="max-w-xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-2 sm:gap-3">
-            <div 
-              className="w-9 h-9 sm:w-11 sm:h-11 rounded-full flex items-center justify-center shadow-lg"
-              style={{
-                background: 'linear-gradient(135deg, #d4af37 0%, #8b6914 100%)',
-                boxShadow: '0 4px 15px rgba(212, 175, 55, 0.3)',
-              }}
-            >
-              <span className="text-sm sm:text-base font-display font-bold text-stone-900">
-                {user.username.charAt(0).toUpperCase()}
-              </span>
-            </div>
-            <div>
-              <p className="text-amber-100 text-sm sm:text-base font-display font-semibold">
-                {user.username}
-              </p>
-              <p className="text-amber-700 text-xs hidden sm:block">Explorateur</p>
-            </div>
+      <header className="relative z-10 px-3 py-2 sm:p-4 border-b border-amber-900/40 bg-stone-950/60 backdrop-blur-sm">
+        <div className="max-w-xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            {user.avatar ? (
+              <img src={user.avatar} alt="" className="w-10 h-10 rounded-full object-cover ring-2 ring-amber-600/60" />
+            ) : (
+              <div
+                className="w-10 h-10 rounded-full flex-shrink-0 flex items-center justify-center"
+                aria-hidden="true"
+                style={{ background: 'linear-gradient(135deg, #d4af37 0%, #8b6914 100%)' }}
+              >
+                <span className="font-display font-bold text-stone-900">{user.username.charAt(0).toUpperCase()}</span>
+              </div>
+            )}
+            <p className="text-amber-100 font-display font-semibold truncate">{user.username}</p>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <div 
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg"
-              style={{
-                background: 'linear-gradient(135deg, #2a2418 0%, #1a1612 100%)',
-                border: '1px solid #3d2e1f',
-              }}
+          <div className="flex items-center gap-2">
+            <div
+              className="flex items-center gap-1.5 px-3 min-h-11 rounded-lg border border-amber-900/60 bg-stone-900/80"
+              aria-label={`Temps écoulé : ${formatTime(elapsed)}`}
+              role="timer"
             >
-              <Clock className="w-4 h-4 text-amber-500" />
-              <span className="font-display text-amber-300 text-sm tracking-wider">{formatTime(elapsed)}</span>
+              <Clock className="w-4 h-4 text-amber-400" aria-hidden="true" />
+              <span className="font-display text-amber-200 text-sm tabular-nums" aria-hidden="true">
+                {formatTime(elapsed)}
+              </span>
             </div>
             <button
-              onClick={handleLogout}
-              className="p-2 rounded-lg text-amber-700 hover:text-red-400 hover:bg-red-900/20 transition-all"
-              title="Abandonner"
+              onClick={() => setConfirmQuit(true)}
+              className="flex h-11 w-11 items-center justify-center rounded-lg text-amber-300 hover:text-red-300 hover:bg-red-900/30 transition-colors"
+              aria-label="Quitter la partie"
+              title="Quitter la partie"
             >
-              <LogOut className="w-5 h-5" />
+              <LogOut className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
         </div>
       </header>
+      {syncBanner}
 
-      {/* Main content */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center p-4 sm:p-6">
-        {/* Round info */}
-        <motion.div
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-3 py-5 sm:p-6">
+        {/* Énoncé */}
+        <motion.section
           key={round.id}
-          initial={{ opacity: 0, y: -20 }}
+          initial={{ opacity: 0, y: -12 }}
           animate={{ opacity: 1, y: 0 }}
-          className="text-center mb-4 sm:mb-6"
+          className="text-center mb-5 w-full max-w-md"
+          aria-labelledby="round-title"
         >
           <div className="flex items-center justify-center gap-3 mb-2">
-            <span className="text-amber-700 text-xs uppercase tracking-[0.2em] font-display">
-              Épreuve {round.id} sur 6
+            <span className="text-amber-400 text-sm font-display tracking-wide">
+              Épreuve {round.id} sur {rounds.length || 6}
             </span>
-            <span 
-              className="px-2.5 py-0.5 text-xs rounded-full font-display uppercase tracking-wider"
+            <span
+              className="px-2.5 py-0.5 text-xs rounded-full font-display border"
               style={{
-                background: round.difficulty === 'Expert' 
-                  ? 'linear-gradient(135deg, #7f1d1d, #450a0a)'
-                  : round.difficulty === 'Difficile'
-                    ? 'linear-gradient(135deg, #78350f, #451a03)'
-                    : 'linear-gradient(135deg, #3d2e1f, #1a1510)',
-                border: '1px solid',
-                borderColor: round.difficulty === 'Expert' 
-                  ? '#991b1b'
-                  : round.difficulty === 'Difficile'
-                    ? '#92400e'
-                    : '#8b4513',
-                color: round.difficulty === 'Expert' 
-                  ? '#fca5a5'
-                  : round.difficulty === 'Difficile'
-                    ? '#fbbf24'
-                    : '#d4af37',
+                background:
+                  round.difficulty === 'Expert' ? '#450a0a' : round.difficulty === 'Difficile' ? '#451a03' : '#2a2116',
+                borderColor:
+                  round.difficulty === 'Expert' ? '#b91c1c' : round.difficulty === 'Difficile' ? '#b45309' : '#8b4513',
+                color: round.difficulty === 'Expert' ? '#fecaca' : round.difficulty === 'Difficile' ? '#fcd34d' : '#e8c76a',
               }}
             >
               {round.difficulty}
             </span>
           </div>
-          <h2 
-            className="font-display text-2xl sm:text-3xl md:text-4xl font-bold tracking-wide"
-            style={{
-              background: 'linear-gradient(180deg, #f5ede0 0%, #d4af37 100%)',
-              WebkitBackgroundClip: 'text',
-              WebkitTextFillColor: 'transparent',
-            }}
-          >
+          <h1 id="round-title" className="font-display text-3xl md:text-4xl font-bold tracking-wide" style={titleStyle}>
             {round.name}
-          </h2>
-          
-          {/* Énoncé de l'énigme */}
+          </h1>
+
           {round.question && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ delay: 0.3 }}
-              className="mt-4 px-4 py-3 rounded-lg max-w-md mx-auto"
-              style={{
-                background: 'linear-gradient(135deg, rgba(42, 36, 24, 0.8) 0%, rgba(26, 22, 18, 0.8) 100%)',
-                border: '1px solid #3d2e1f',
-              }}
-            >
-              <p className="text-amber-200/90 text-sm sm:text-base font-body italic leading-relaxed">
-                « {round.question} »
-              </p>
-            </motion.div>
+            <p className="mt-4 px-4 py-3 rounded-lg border border-amber-900/60 bg-stone-900/70 text-amber-100 text-base font-body italic leading-relaxed">
+              « {round.question} »
+            </p>
           )}
 
-          {/* Indices révélés */}
-          {round.hints && round.hints.length > 0 && (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.4 }}
-              className="mt-3 max-w-md mx-auto"
-            >
-              <div className="flex items-center justify-center gap-2 mb-2">
-                <span className="text-amber-500 text-sm">💡 Indices</span>
-              </div>
-              <div className="space-y-1.5">
-                {round.hints.map((hint, i) => (
-                  <motion.div
+          {revealedHints.length > 0 && (
+            <div className="mt-3 text-left" aria-live="polite">
+              <h2 className="flex items-center justify-center gap-2 mb-2 text-amber-300 text-sm font-display">
+                <Lightbulb className="w-4 h-4" aria-hidden="true" />
+                {revealedHints.length > 1 ? `Indices du gardien (${revealedHints.length})` : 'Indice du gardien'}
+              </h2>
+              <ol className="space-y-1.5">
+                {revealedHints.map((hint, i) => (
+                  <motion.li
                     key={i}
-                    initial={{ opacity: 0, x: -20 }}
+                    initial={{ opacity: 0, x: -12 }}
                     animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: 0.5 + i * 0.1 }}
-                    className="px-3 py-2 rounded-lg text-sm"
-                    style={{
-                      background: 'linear-gradient(135deg, rgba(139, 69, 19, 0.2) 0%, rgba(61, 31, 8, 0.2) 100%)',
-                      border: '1px solid rgba(184, 115, 51, 0.3)',
-                    }}
+                    transition={{ delay: 0.1 + i * 0.1 }}
+                    className="flex gap-2 px-3 py-2 rounded-lg text-sm border border-amber-800/50 bg-amber-950/40"
                   >
-                    <span className="text-amber-400 mr-2">{i + 1}.</span>
-                    <span className="text-amber-200/80">{hint}</span>
-                  </motion.div>
+                    <span className="text-amber-400 font-semibold">{i + 1}.</span>
+                    <span className="text-amber-100">{hint}</span>
+                  </motion.li>
                 ))}
-              </div>
-            </motion.div>
+              </ol>
+            </div>
           )}
-        </motion.div>
+        </motion.section>
 
-        {/* Progress - Ancient stone tablets */}
-        <div className="flex gap-1.5 mb-4 sm:mb-6">
-          {rounds.map((_, i) => (
-            <motion.div
-              key={i}
-              initial={{ scale: 0, rotateY: 180 }}
-              animate={{ scale: 1, rotateY: 0 }}
-              transition={{ delay: i * 0.08, type: 'spring' }}
-              className={`
-                w-8 h-8 sm:w-10 sm:h-10 rounded-lg flex items-center justify-center font-display font-bold text-sm
-                transition-all duration-300
-              `}
-              style={{
-                background: i === currentRoundIndex
-                  ? 'linear-gradient(135deg, #d4af37 0%, #8b6914 100%)'
-                  : session?.roundsCompleted[i]
-                    ? 'linear-gradient(135deg, #166534 0%, #052e16 100%)'
-                    : 'linear-gradient(135deg, #2a2418 0%, #1a1612 100%)',
-                border: '2px solid',
-                borderColor: i === currentRoundIndex
-                  ? '#d4af37'
-                  : session?.roundsCompleted[i]
-                    ? '#22c55e'
-                    : '#3d2e1f',
-                boxShadow: i === currentRoundIndex
-                  ? '0 0 15px rgba(212, 175, 55, 0.4)'
-                  : session?.roundsCompleted[i]
-                    ? '0 0 10px rgba(34, 197, 94, 0.3)'
-                    : 'none',
-                color: i === currentRoundIndex
-                  ? '#1a1612'
-                  : session?.roundsCompleted[i]
-                    ? '#4ade80'
-                    : '#5c4d3d',
-              }}
-            >
-              {session?.roundsCompleted[i] ? '✓' : i + 1}
-            </motion.div>
-          ))}
-        </div>
+        {/* Progression */}
+        <ol className="flex gap-1.5 mb-5" aria-label="Progression des épreuves">
+          {rounds.map((_, i) => {
+            const done = !!session?.roundsCompleted[i];
+            const current = i === currentRoundIndex;
+            const status = current ? 'en cours' : done ? 'réussie' : 'à venir';
+            return (
+              <li
+                key={i}
+                aria-label={`Épreuve ${i + 1} : ${status}`}
+                aria-current={current ? 'step' : undefined}
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center font-display font-bold text-sm border-2"
+                style={{
+                  background: current ? 'linear-gradient(135deg, #d4af37 0%, #8b6914 100%)' : done ? '#14532d' : '#221d16',
+                  borderColor: current ? '#e8c76a' : done ? '#22c55e' : '#5c4a33',
+                  color: current ? '#1a1612' : done ? '#86efac' : '#b3a184',
+                }}
+              >
+                {done && !current ? <Check className="w-4 h-4" aria-hidden="true" /> : <span aria-hidden="true">{i + 1}</span>}
+              </li>
+            );
+          })}
+        </ol>
 
-        {/* CRYPTEX - Da Vinci Style */}
-        <motion.div
-          initial={{ scale: 0.9, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          className={`
-            relative p-3 sm:p-4 md:p-5
-            ${showSuccess ? 'animate-pulse' : ''}
-          `}
-        >
-          {/* Cylindrical frame - outer brass casing */}
-          <div 
-            className="relative rounded-2xl p-3 sm:p-4"
+        {/* Cryptex */}
+        <div className="relative" style={wheelStyle}>
+          <div
+            key={shakeKey}
+            className={`relative rounded-2xl px-2 py-1.5 sm:px-4 sm:py-2 ${shakeKey > 0 ? 'shake' : ''}`}
+            role="group"
+            aria-label={`Cryptex à ${wheels.length} roues`}
             style={{
-              background: `
-                linear-gradient(180deg,
-                  #8B7355 0%,
-                  #CD853F 5%,
-                  #DEB887 15%,
-                  #D2B48C 25%,
-                  #CD853F 40%,
-                  #8B7355 60%,
-                  #654321 80%,
-                  #4A3728 95%,
-                  #3D2E1F 100%
-                )
-              `,
-              boxShadow: `
-                0 20px 40px rgba(0,0,0,0.5),
-                0 10px 20px rgba(0,0,0,0.3),
-                inset 0 2px 4px rgba(255,255,255,0.2),
-                inset 0 -4px 8px rgba(0,0,0,0.3)
-              `,
+              background:
+                'linear-gradient(180deg, #8B7355 0%, #CD853F 5%, #DEB887 15%, #D2B48C 25%, #CD853F 40%, #8B7355 60%, #654321 80%, #4A3728 95%, #3D2E1F 100%)',
+              boxShadow:
+                '0 20px 40px rgba(0,0,0,0.5), 0 10px 20px rgba(0,0,0,0.3), inset 0 2px 4px rgba(255,255,255,0.2), inset 0 -4px 8px rgba(0,0,0,0.3)',
             }}
           >
-            {/* Inner shadow overlay */}
-            <div 
-              className="absolute inset-0 rounded-2xl pointer-events-none"
-              style={{
-                boxShadow: 'inset 0 0 30px rgba(0,0,0,0.4)',
-              }}
-            />
-
-            {/* End cap left */}
-            <div 
-              className="absolute left-0 top-1/2 -translate-y-1/2 -translate-x-1 w-3 sm:w-4 h-20 sm:h-24 rounded-l-full"
-              style={{
-                background: 'linear-gradient(90deg, #4A3728, #8B7355, #CD853F)',
-                boxShadow: 'inset 0 0 10px rgba(0,0,0,0.5)',
-              }}
-            />
-            
-            {/* End cap right */}
-            <div 
-              className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1 w-3 sm:w-4 h-20 sm:h-24 rounded-r-full"
-              style={{
-                background: 'linear-gradient(270deg, #4A3728, #8B7355, #CD853F)',
-                boxShadow: 'inset 0 0 10px rgba(0,0,0,0.5)',
-              }}
-            />
-
-            {/* Decorative rings on ends */}
-            <div className="absolute left-2 top-1/2 -translate-y-1/2 w-1 h-16 sm:h-20 rounded-full bg-gradient-to-b from-amber-600/50 via-amber-400/30 to-amber-600/50" />
-            <div className="absolute right-2 top-1/2 -translate-y-1/2 w-1 h-16 sm:h-20 rounded-full bg-gradient-to-b from-amber-600/50 via-amber-400/30 to-amber-600/50" />
-
-            {/* Wheels container */}
-            <div className="flex gap-1 sm:gap-1.5 md:gap-2 relative z-10">
+            <div className="absolute inset-0 rounded-2xl pointer-events-none" style={{ boxShadow: 'inset 0 0 30px rgba(0,0,0,0.4)' }} aria-hidden="true" />
+            <div className="flex gap-1.5 relative z-10">
               {wheels.map((letter, index) => (
                 <CryptexWheel
                   key={`${round.id}-${index}`}
@@ -813,122 +653,122 @@ export function CryptexGame() {
                   isLocked={showSuccess}
                   isCorrect={wheelResults[index] ?? undefined}
                   index={index}
+                  total={wheels.length}
+                  describedBy={helpId}
+                  focusRef={(el) => {
+                    wheelRefs.current[index] = el;
+                  }}
+                  onNavigate={(dir) => focusWheel(index + dir)}
+                  onSubmit={checkSolution}
                 />
               ))}
             </div>
-
-            {/* Center alignment bar */}
-            <div 
-              className="absolute left-4 right-4 top-1/2 -translate-y-1/2 h-0.5 pointer-events-none z-20"
-              style={{
-                background: 'linear-gradient(90deg, transparent, rgba(255,200,100,0.3), transparent)',
-              }}
-            />
           </div>
 
-          {/* Glow effect when successful */}
           {showSuccess && (
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               className="absolute inset-0 rounded-2xl pointer-events-none"
-              style={{
-                boxShadow: '0 0 60px rgba(74, 222, 128, 0.4), 0 0 100px rgba(74, 222, 128, 0.2)',
-              }}
+              aria-hidden="true"
+              style={{ boxShadow: '0 0 60px rgba(74, 222, 128, 0.4), 0 0 100px rgba(74, 222, 128, 0.2)' }}
             />
           )}
-        </motion.div>
+        </div>
 
-        {/* Swipe hint for mobile */}
-        <p className="text-amber-700 text-xs mt-3 sm:hidden">
-          ↕ Glissez pour changer les lettres
+        <p id={helpId} className="text-amber-300/90 text-sm mt-3 text-center max-w-xs">
+          Glissez ou touchez une roue. Au clavier : flèches, ou tapez directement les lettres.
         </p>
 
-        {/* Actions */}
-        <div className="flex gap-2 sm:gap-3 mt-6 sm:mt-8">
-          <motion.button
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            onClick={resetWheels}
-            className="flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2.5 sm:py-3 rounded-xl font-display text-sm sm:text-base bg-stone-800/80 border border-stone-700 text-stone-400 hover:text-stone-300 hover:border-stone-600 active:bg-stone-700 transition-all"
-          >
-            <RotateCcw className="w-4 h-4 sm:w-5 sm:h-5" />
-            <span className="hidden sm:inline">Reset</span>
-          </motion.button>
+        {/* Retour de validation */}
+        <div className="min-h-[3.5rem] mt-3 w-full max-w-md flex items-center justify-center" aria-live="assertive">
+          {feedback && (
+            <motion.p
+              key={`${feedback.kind}-${shakeKey}`}
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              className={`flex items-start gap-2 px-4 py-2 rounded-lg text-sm border ${
+                feedback.kind === 'wrong'
+                  ? 'bg-red-950/70 border-red-800 text-red-100'
+                  : 'bg-amber-950/70 border-amber-700 text-amber-100'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" aria-hidden="true" />
+              {feedback.message}
+            </motion.p>
+          )}
+        </div>
 
-          <motion.button
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
+        {/* Actions */}
+        <div className="flex gap-3 mt-2">
+          <button
+            onClick={resetWheels}
+            disabled={showSuccess}
+            className="flex min-h-12 items-center gap-2 px-4 rounded-xl font-display text-base bg-stone-800/80 border border-stone-600 text-stone-200 hover:border-stone-400 active:bg-stone-700 transition-colors disabled:opacity-50"
+            aria-label="Remettre toutes les roues sur A"
+          >
+            <RotateCcw className="w-5 h-5" aria-hidden="true" />
+            <span>Effacer</span>
+          </button>
+
+          <button
             onClick={checkSolution}
             disabled={isChecking || showSuccess}
-            className={`
-              flex items-center gap-1.5 sm:gap-2 px-5 sm:px-8 py-2.5 sm:py-3 rounded-xl font-display font-semibold text-sm sm:text-base
-              transition-all duration-300
-              ${isChecking || showSuccess
-                ? 'bg-stone-800 text-stone-500 cursor-not-allowed'
-                : 'bg-gradient-to-r from-amber-600 to-amber-700 text-stone-950 hover:from-amber-500 hover:to-amber-600 shadow-lg shadow-amber-900/30 active:shadow-none'
-              }
-            `}
+            aria-busy={isChecking}
+            className={`flex min-h-12 min-w-36 items-center justify-center gap-2 px-6 rounded-xl font-display font-semibold text-base transition-colors ${
+              isChecking || showSuccess
+                ? 'bg-stone-800 text-stone-300 cursor-not-allowed'
+                : 'bg-gradient-to-b from-amber-400 to-amber-600 text-stone-950 hover:from-amber-300 hover:to-amber-500 shadow-lg shadow-amber-900/30'
+            }`}
           >
             {isChecking ? (
               <>
-                <motion.div
-                  animate={{ rotate: 360 }}
-                  transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-                >
-                  <Zap className="w-4 h-4 sm:w-5 sm:h-5" />
-                </motion.div>
-                <span>...</span>
+                <Loader2 className="w-5 h-5 animate-spin" aria-hidden="true" />
+                <span>Vérification…</span>
               </>
             ) : showSuccess ? (
               <>
-                <Check className="w-4 h-4 sm:w-5 sm:h-5" />
-                <span>Réussi!</span>
+                <Check className="w-5 h-5" aria-hidden="true" />
+                <span>Réussi</span>
               </>
             ) : (
-              <>
-                <span>Valider</span>
-              </>
+              <span>Valider</span>
             )}
-          </motion.button>
+          </button>
         </div>
       </main>
 
-      {/* Success overlay */}
       <AnimatePresence>
-        {showSuccess && (
+        {showSuccess && gameInfo.gameMode !== 'controlled' && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/90 backdrop-blur-sm p-4"
+            role="status"
           >
             <motion.div
-              initial={{ scale: 0.5, opacity: 0 }}
+              initial={{ scale: 0.6, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               transition={{ type: 'spring', stiffness: 200, damping: 15 }}
               className="text-center"
             >
-              <motion.div
-                animate={{
-                  rotate: [0, 10, -10, 10, 0],
-                  scale: [1, 1.1, 1, 1.1, 1],
-                }}
-                transition={{ duration: 0.5 }}
+              <div
                 className="inline-flex items-center justify-center w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-gradient-to-br from-green-400 to-green-600 mb-4 sm:mb-6 shadow-2xl shadow-green-500/30"
+                aria-hidden="true"
               >
                 <Trophy className="w-10 h-10 sm:w-12 sm:h-12 text-white" />
-              </motion.div>
-              <h3 className="font-display text-3xl sm:text-4xl font-bold text-green-400 mb-2">
-                Manche Réussie!
-              </h3>
-              <p className="text-stone-400 text-sm sm:text-base">
-                Passage à la manche suivante...
+              </div>
+              <p className="font-display text-3xl sm:text-4xl font-bold text-green-400 mb-2">Épreuve réussie !</p>
+              <p className="text-stone-200 text-base">
+                Résolue en {formatTime(solvedIn)}.{' '}
+                {currentRoundIndex + 1 < (rounds.length || 6) ? "Ouverture de l'épreuve suivante…" : 'Le cryptex est ouvert.'}
               </p>
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
+      {quitDialog}
     </div>
   );
 }

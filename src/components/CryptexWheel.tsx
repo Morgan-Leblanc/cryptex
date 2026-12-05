@@ -1,8 +1,11 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
-const LETTER_HEIGHT = 20; // Hauteur virtuelle par lettre pour le calcul
+const LETTER_HEIGHT = 20; // Distance virtuelle (px) parcourue par lettre pendant l'inertie
+const DRAG_THRESHOLD = 16; // Distance (px) de glissé pour passer d'une lettre
+const TAP_TOLERANCE = 6; // En dessous : le geste est un tap, pas un glissé
 
 interface CryptexWheelProps {
   currentLetter: string;
@@ -10,6 +13,16 @@ interface CryptexWheelProps {
   isLocked: boolean;
   isCorrect?: boolean;
   index: number;
+  /** Nombre total de roues (annoncé aux lecteurs d'écran). */
+  total?: number;
+  /** Demande de déplacer le focus vers la roue voisine (-1 gauche, 1 droite). */
+  onNavigate?: (direction: -1 | 1) => void;
+  /** Entrée sur une roue : valider la combinaison. */
+  onSubmit?: () => void;
+  /** Référence vers l'élément focusable de la roue (navigation clavier). */
+  focusRef?: (el: HTMLDivElement | null) => void;
+  /** id d'un texte d'aide commun (aria-describedby). */
+  describedBy?: string;
 }
 
 export function CryptexWheel({
@@ -18,16 +31,20 @@ export function CryptexWheel({
   isLocked,
   isCorrect,
   index,
+  total = 6,
+  onNavigate,
+  onSubmit,
+  focusRef,
+  describedBy,
 }: CryptexWheelProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
   const velocityRef = useRef(0);
   const lastYRef = useRef(0);
+  const startYRef = useRef(0);
+  const maxMoveRef = useRef(0);
   const lastTimeRef = useRef(0);
   const animationRef = useRef<number | undefined>(undefined);
   const accumulatorRef = useRef(0);
-  const touchStartXRef = useRef(0);
-  const touchStartYRef = useRef(0);
-  
+
   const [isDragging, setIsDragging] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(() => Math.max(0, LETTERS.indexOf(currentLetter)));
   // Index courant lisible de façon synchrone : plusieurs changements dans la même frame s'additionnent
@@ -48,40 +65,34 @@ export function CryptexWheel({
     indexRef.current = currentIndex;
   }, [currentIndex]);
 
-  // Changer de lettre avec animation fluide
-  const changeLetter = useCallback((direction: number) => {
-    if (isLocked) return;
-    const newIndex = (indexRef.current + direction + LETTERS.length) % LETTERS.length;
-    indexRef.current = newIndex;
-    setCurrentIndex(newIndex);
-    onChange(LETTERS[newIndex]);
-  }, [isLocked, onChange]);
+  const setLetterIndex = useCallback(
+    (newIndex: number) => {
+      if (isLocked) return;
+      const normalized = (newIndex + LETTERS.length) % LETTERS.length;
+      indexRef.current = normalized;
+      setCurrentIndex(normalized);
+      onChange(LETTERS[normalized]);
+    },
+    [isLocked, onChange],
+  );
 
-  // Animation d'inertie - optimisée pour mobile
+  const changeLetter = useCallback(
+    (direction: number) => setLetterIndex(indexRef.current + direction),
+    [setLetterIndex],
+  );
+
+  // Inertie après un glissé rapide
   const animateInertia = useCallback(() => {
     const step = () => {
-      const friction = 0.94; // Friction légèrement réduite pour plus de fluidité
-      const minVelocity = 0.3; // Seuil réduit pour continuer plus longtemps
-    
-      velocityRef.current *= friction;
-    
-      if (Math.abs(velocityRef.current) > minVelocity) {
+      velocityRef.current *= 0.94;
+      if (Math.abs(velocityRef.current) > 0.3) {
         accumulatorRef.current += velocityRef.current;
-      
-        // Calculer combien de lettres on a "scrollé"
-        const lettersMoved = Math.floor(accumulatorRef.current / LETTER_HEIGHT);
+        const lettersMoved = Math.trunc(accumulatorRef.current / LETTER_HEIGHT);
         if (lettersMoved !== 0) {
           accumulatorRef.current -= lettersMoved * LETTER_HEIGHT;
-        
-          // Changer les lettres une par une
-          for (let i = 0; i < Math.abs(lettersMoved); i++) {
-            changeLetter(lettersMoved > 0 ? 1 : -1);
-          }
+          changeLetter(lettersMoved);
         }
-      
-        // Offset visuel pour le smooth scrolling - plus fluide
         setVisualOffset(-accumulatorRef.current * 0.7);
-      
         animationRef.current = requestAnimationFrame(step);
       } else {
         velocityRef.current = 0;
@@ -92,354 +103,275 @@ export function CryptexWheel({
     step();
   }, [changeLetter]);
 
-  // Démarrer le drag
-  const handleStart = useCallback((clientY: number, clientX?: number) => {
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isLocked) return;
-    
-    // Arrêter l'animation en cours
-    if (animationRef.current) {
-      cancelAnimationFrame(animationRef.current);
-    }
-    
+    if (animationRef.current) cancelAnimationFrame(animationRef.current);
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    e.currentTarget.focus({ preventScroll: true });
     setIsDragging(true);
-    lastYRef.current = clientY;
+    startYRef.current = e.clientY;
+    lastYRef.current = e.clientY;
+    maxMoveRef.current = 0;
     lastTimeRef.current = performance.now();
     velocityRef.current = 0;
     accumulatorRef.current = 0;
-    
-    // Pour détecter le scroll vertical vs horizontal (seulement pour référence)
-    if (clientX !== undefined) {
-      touchStartXRef.current = clientX;
-      touchStartYRef.current = clientY;
-    }
-  }, [isLocked]);
+  };
 
-  // Pendant le drag - optimisé pour mobile
-  const handleMove = useCallback((clientY: number, clientX?: number) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDragging || isLocked) return;
-
-    // Protection minimale contre les mouvements purement horizontaux
-    // Mais on traite directement le mouvement vertical pour plus de réactivité
-    if (clientX !== undefined) {
-      const deltaX = Math.abs(clientX - touchStartXRef.current);
-      const deltaY = Math.abs(clientY - touchStartYRef.current);
-      
-      // Seulement ignorer si c'est clairement un mouvement horizontal (pas vertical du tout)
-      // Seuil très bas pour être réactif
-      if (deltaX > deltaY * 2 && deltaX > 15) {
-        return;
-      }
-    }
-
     const now = performance.now();
-    const deltaY = lastYRef.current - clientY;
+    const deltaY = lastYRef.current - e.clientY;
     const deltaTime = now - lastTimeRef.current;
-    
-    // Calculer la vélocité - amélioré pour mobile
-    if (deltaTime > 0) {
-      velocityRef.current = deltaY / deltaTime * 20;
-    }
-    
-    // Accumuler le déplacement
-    accumulatorRef.current += deltaY;
-    
-    // Changement de lettre immédiat si on dépasse le seuil - seuil réduit pour plus de réactivité
-    const threshold = 14; // Seuil encore plus réduit pour une meilleure réactivité
-    const lettersMoved = Math.floor(accumulatorRef.current / threshold);
-    
-    if (lettersMoved !== 0) {
-      accumulatorRef.current -= lettersMoved * threshold;
-      
-      for (let i = 0; i < Math.abs(lettersMoved); i++) {
-        changeLetter(lettersMoved > 0 ? 1 : -1);
-      }
-    }
-    
-    // Offset visuel fluide
-    setVisualOffset(-accumulatorRef.current * 0.65);
-    
-    lastYRef.current = clientY;
-    lastTimeRef.current = now;
-  }, [isDragging, isLocked, changeLetter]);
+    maxMoveRef.current = Math.max(maxMoveRef.current, Math.abs(e.clientY - startYRef.current));
+    if (deltaTime > 0) velocityRef.current = (deltaY / deltaTime) * 20;
 
-  // Fin du drag - lancer l'inertie
-  const handleEnd = useCallback(() => {
+    accumulatorRef.current += deltaY;
+    const lettersMoved = Math.trunc(accumulatorRef.current / DRAG_THRESHOLD);
+    if (lettersMoved !== 0) {
+      accumulatorRef.current -= lettersMoved * DRAG_THRESHOLD;
+      changeLetter(lettersMoved);
+    }
+    setVisualOffset(-accumulatorRef.current * 0.65);
+    lastYRef.current = e.clientY;
+    lastTimeRef.current = now;
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDragging) return;
     setIsDragging(false);
-    
-    // Si vélocité significative, lancer l'inertie - seuil réduit pour mobile
+
+    // Tap : la moitié haute fait apparaître la lettre du dessus, la moitié basse celle du dessous
+    if (maxMoveRef.current < TAP_TOLERANCE) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      if (relY < 0.38) changeLetter(-1);
+      else if (relY > 0.62) changeLetter(1);
+      setVisualOffset(0);
+      accumulatorRef.current = 0;
+      return;
+    }
+
     if (Math.abs(velocityRef.current) > 1.5) {
       animationRef.current = requestAnimationFrame(animateInertia);
     } else {
       setVisualOffset(0);
       accumulatorRef.current = 0;
     }
-  }, [isDragging, animateInertia]);
+  };
 
-  // Molette de souris
-  const handleWheel = useCallback((e: React.WheelEvent) => {
-    if (isLocked) return;
-    e.preventDefault();
+  const handlePointerCancel = () => {
+    setIsDragging(false);
+    setVisualOffset(0);
+    accumulatorRef.current = 0;
+  };
+
+  // Molette de souris / pavé tactile
+  const handleWheel = (e: React.WheelEvent) => {
+    if (isLocked || e.deltaY === 0) return;
     changeLetter(e.deltaY > 0 ? 1 : -1);
-  }, [isLocked, changeLetter]);
+  };
 
-  // Touch events - optimisés pour mobile
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    const touch = e.touches[0];
-    // Empêcher le scroll de la page dès le début
+  // Clavier : flèches, Début/Fin, Page, saisie directe d'une lettre
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    const key = e.key;
+    if (key === 'ArrowLeft') {
+      e.preventDefault();
+      onNavigate?.(-1);
+      return;
+    }
+    if (key === 'ArrowRight') {
+      e.preventDefault();
+      onNavigate?.(1);
+      return;
+    }
+    if (key === 'Enter') {
+      e.preventDefault();
+      onSubmit?.();
+      return;
+    }
+    if (isLocked) return;
+    if (key === 'ArrowUp') changeLetter(-1);
+    else if (key === 'ArrowDown') changeLetter(1);
+    else if (key === 'PageUp') changeLetter(-5);
+    else if (key === 'PageDown') changeLetter(5);
+    else if (key === 'Home') setLetterIndex(0);
+    else if (key === 'End') setLetterIndex(LETTERS.length - 1);
+    else if (key === 'Backspace') onNavigate?.(-1);
+    else if (/^[a-z]$/i.test(key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      setLetterIndex(LETTERS.indexOf(key.toUpperCase()));
+      onNavigate?.(1);
+    } else return;
     e.preventDefault();
-    handleStart(touch.clientY, touch.clientX);
-  }, [handleStart]);
+  };
 
-  const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    if (!isDragging) return;
-    
-    const touch = e.touches[0];
-    
-    // Toujours empêcher le scroll de la page quand on drag sur les roues
-    e.preventDefault();
-    
-    handleMove(touch.clientY, touch.clientX);
-  }, [handleMove, isDragging]);
-
-  // Cleanup
   useEffect(() => {
     return () => {
-      if (animationRef.current) {
-        cancelAnimationFrame(animationRef.current);
-      }
+      if (animationRef.current) cancelAnimationFrame(animationRef.current);
     };
   }, []);
 
-  // Lettres visibles
-  const getVisibleLetters = () => {
-    const result = [];
-    for (let i = -2; i <= 2; i++) {
-      const letterIndex = (currentIndex + i + LETTERS.length) % LETTERS.length;
-      result.push({
-        letter: LETTERS[letterIndex],
-        offset: i,
-      });
-    }
-    return result;
-  };
+  const visibleLetters = [-2, -1, 0, 1, 2].map((offset) => ({
+    letter: LETTERS[(currentIndex + offset + LETTERS.length) % LETTERS.length],
+    offset,
+  }));
 
-  // Style de glow
-  const getGlowStyle = () => {
-    if (isCorrect === true) {
-      return {
-        boxShadow: '0 0 20px rgba(34, 197, 94, 0.6), 0 0 40px rgba(34, 197, 94, 0.3), inset 0 0 15px rgba(34, 197, 94, 0.2)',
-        borderColor: '#22c55e',
-      };
-    }
-    if (isCorrect === false) {
-      return {
-        boxShadow: '0 0 20px rgba(239, 68, 68, 0.6), 0 0 40px rgba(239, 68, 68, 0.3)',
-        borderColor: '#ef4444',
-      };
-    }
-    return {
-      boxShadow: isDragging 
-        ? '0 0 30px rgba(212, 175, 55, 0.4), 0 8px 25px rgba(0,0,0,0.5)'
-        : '0 8px 25px rgba(0,0,0,0.5)',
-      borderColor: isDragging ? '#d4af37' : '#b87333',
-    };
-  };
+  const borderColor =
+    isCorrect === true ? '#22c55e' : isCorrect === false ? '#ef4444' : isDragging ? '#d4af37' : '#b87333';
+  const glow =
+    isCorrect === true
+      ? '0 0 20px rgba(34, 197, 94, 0.6), 0 0 40px rgba(34, 197, 94, 0.3)'
+      : isDragging
+        ? '0 0 26px rgba(212, 175, 55, 0.45), 0 8px 25px rgba(0,0,0,0.5)'
+        : '0 8px 25px rgba(0,0,0,0.5)';
+
+  const centerColor = isCorrect === true ? '#4ade80' : isCorrect === false ? '#fca5a5' : '#fbf1de';
+  const label = `Roue ${index + 1} sur ${total}`;
+
+  // Fond propre aux flèches : lisibles quel que soit le dégradé du laiton derrière (contraste > 4.5:1)
+  const stepButton =
+    'flex h-11 w-full items-center justify-center rounded-lg border border-amber-900/70 bg-stone-950/80 text-amber-300 ' +
+    'shadow-inner transition-colors hover:bg-stone-900 hover:text-amber-200 active:bg-amber-950 ' +
+    'disabled:opacity-40 disabled:hover:bg-stone-950/80';
 
   return (
     <motion.div
-      initial={{ opacity: 0, rotateX: -90, scale: 0.8 }}
-      animate={{ opacity: 1, rotateX: 0, scale: 1 }}
-      transition={{ delay: index * 0.1, type: 'spring', stiffness: 120, damping: 15 }}
-      className="relative flex-shrink-0"
+      initial={{ opacity: 0, y: -12 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ delay: index * 0.06, duration: 0.3 }}
+      className="relative flex flex-shrink-0 flex-col items-center gap-1"
+      style={{ width: 'var(--wheel-w, 3.5rem)' }}
     >
-      {/* Anneau décoratif externe */}
-      <div 
-        className="absolute -inset-1 rounded-xl opacity-60"
-        style={{
-          background: 'conic-gradient(from 0deg, #3d1f08, #8b4513, #cd7f32, #8b4513, #3d1f08)',
-          filter: 'blur(2px)',
-        }}
-      />
-
-      {/* Container principal */}
-      <div
-        ref={containerRef}
-        className={`
-          relative w-12 h-32 sm:w-14 sm:h-36 md:w-16 md:h-40
-          select-none rounded-xl overflow-hidden
-          ${isLocked ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'}
-        `}
-        style={{ 
-          touchAction: 'none', // Empêche complètement le scroll natif pour gérer le scroll manuellement
-          border: '3px solid',
-          transition: 'box-shadow 0.15s, border-color 0.15s',
-          ...getGlowStyle(),
-        }}
-        onMouseDown={(e) => handleStart(e.clientY, e.clientX)}
-        onMouseMove={(e) => isDragging && handleMove(e.clientY, e.clientX)}
-        onMouseUp={handleEnd}
-        onMouseLeave={handleEnd}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleEnd}
-        onTouchCancel={handleEnd}
-        onWheel={handleWheel}
+      <button
+        type="button"
+        tabIndex={-1}
+        className={stepButton}
+        onClick={() => changeLetter(-1)}
+        disabled={isLocked}
+        aria-label={`${label} : lettre précédente`}
       >
-        {/* Texture bois/métal */}
-        <div 
+        <ChevronUp className="h-6 w-6" strokeWidth={2.75} aria-hidden="true" />
+      </button>
+
+      <div
+        ref={focusRef}
+        role="spinbutton"
+        tabIndex={isLocked ? -1 : 0}
+        aria-label={label}
+        aria-describedby={describedBy}
+        aria-valuemin={1}
+        aria-valuemax={LETTERS.length}
+        aria-valuenow={currentIndex + 1}
+        aria-valuetext={LETTERS[currentIndex]}
+        aria-disabled={isLocked || undefined}
+        data-wheel={index}
+        className={`
+          relative w-full select-none overflow-hidden rounded-xl outline-none
+          focus-visible:ring-4 focus-visible:ring-amber-300 focus-visible:ring-offset-2 focus-visible:ring-offset-stone-900
+          ${isLocked ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}
+        `}
+        style={{
+          height: 'calc(var(--wheel-w, 3.5rem) * 2.3)',
+          touchAction: 'none', // le geste vertical est géré par la roue, pas par le scroll de la page
+          border: `3px solid ${borderColor}`,
+          boxShadow: glow,
+          transition: 'box-shadow 0.15s, border-color 0.15s',
+        }}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onWheel={handleWheel}
+        onKeyDown={handleKeyDown}
+      >
+        {/* Bois et laiton */}
+        <div
           className="absolute inset-0"
+          aria-hidden="true"
           style={{
-            background: `linear-gradient(180deg, 
+            background: `linear-gradient(180deg,
               #a0522d 0%, #8b4513 8%, #6b3410 20%, #4a2508 35%,
               #3d1f08 50%, #4a2508 65%, #6b3410 80%, #8b4513 92%, #a0522d 100%
             )`,
           }}
         />
-        
-        {/* Rainures */}
-        <div className="absolute inset-0 opacity-30">
-          {[...Array(6)].map((_, i) => (
-            <div
-              key={i}
-              className="absolute top-0 bottom-0 w-px"
-              style={{
-                left: `${15 + i * 14}%`,
-                background: 'linear-gradient(180deg, rgba(205,133,63,0.3), rgba(0,0,0,0.5), rgba(205,133,63,0.3))',
-              }}
-            />
-          ))}
-        </div>
 
-        {/* Zone des lettres */}
-        <div 
-          className="absolute inset-x-1.5 inset-y-3 rounded-lg"
+        {/* Fenêtre des lettres */}
+        <div
+          className="absolute inset-x-1 inset-y-2 rounded-lg"
+          aria-hidden="true"
           style={{
-            background: 'radial-gradient(ellipse at 50% 30%, #1a1612 0%, #0f0d0a 100%)',
-            boxShadow: 'inset 0 4px 15px rgba(0,0,0,0.9), inset 0 -4px 15px rgba(0,0,0,0.9)',
+            background: 'radial-gradient(ellipse at 50% 30%, #1f1a14 0%, #0f0d0a 100%)',
+            boxShadow: 'inset 0 6px 14px rgba(0,0,0,0.85), inset 0 -6px 14px rgba(0,0,0,0.85)',
           }}
         >
-          {/* Lettres */}
-          <div 
-            className="absolute inset-0 flex flex-col items-center justify-center overflow-hidden"
+          <div
+            className="absolute inset-0 flex items-center justify-center overflow-hidden"
             style={{ transform: `translateY(${visualOffset}px)` }}
           >
-            {getVisibleLetters().map(({ letter, offset }) => {
+            {visibleLetters.map(({ letter, offset }) => {
               const isCenter = offset === 0;
               const absOffset = Math.abs(offset);
-              const opacity = isCenter ? 1 : offset === 1 || offset === -1 ? 0.35 : 0.12;
-              const scale = isCenter ? 1.15 : 1 - absOffset * 0.22;
-              const yOffset = offset * 24;
-              
+              // Les lettres ±2 ne servent qu'à fluidifier le glissé : masquées au repos pour éviter les lettres tronquées
+              const opacity = isCenter ? 1 : absOffset === 1 ? 0.6 : isDragging ? 0.2 : 0;
+              const scale = isCenter ? 1 : 1 - absOffset * 0.2;
               return (
-                <div
-                  key={`${letter}-${offset}`}
-                  className="absolute flex items-center justify-center will-change-transform"
+                <span
+                  key={offset}
+                  className="absolute font-display font-bold leading-none"
                   style={{
-                    transform: `translateY(${yOffset}px) scale(${scale})`,
+                    fontSize: 'calc(var(--wheel-w, 3.5rem) * 0.56)',
+                    transform: `translateY(calc(var(--wheel-w, 3.5rem) * ${offset * 0.52})) scale(${scale})`,
                     opacity,
+                    color: isCenter ? centerColor : '#c9b48f',
+                    textShadow: isCenter
+                      ? isCorrect === true
+                        ? '0 0 18px rgba(74, 222, 128, 0.8)'
+                        : '0 0 14px rgba(212, 175, 55, 0.55), 0 2px 4px rgba(0,0,0,0.8)'
+                      : 'none',
                   }}
                 >
-                  <span
-                    className="font-display text-2xl sm:text-3xl md:text-4xl font-bold"
-                    style={{
-                      color: isCenter 
-                        ? isCorrect === true ? '#4ade80'
-                          : isCorrect === false ? '#f87171'
-                          : '#f5e6d3'
-                        : '#5c4d3d',
-                      textShadow: isCenter 
-                        ? isCorrect === true
-                          ? '0 0 20px rgba(74, 222, 128, 0.8), 0 0 40px rgba(74, 222, 128, 0.4)'
-                          : isCorrect === false
-                            ? '0 0 20px rgba(248, 113, 113, 0.8)'
-                            : '0 0 15px rgba(212, 175, 55, 0.6), 0 2px 4px rgba(0,0,0,0.8)'
-                        : 'none',
-                    }}
-                  >
-                    {letter}
-                  </span>
-                </div>
+                  {letter}
+                </span>
               );
             })}
           </div>
 
-          {/* Indicateur central */}
-          <div 
-            className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-10 pointer-events-none"
-            style={{
-              background: `linear-gradient(180deg,
-                transparent 0%, rgba(212, 175, 55, 0.08) 30%,
-                rgba(212, 175, 55, 0.15) 50%, rgba(212, 175, 55, 0.08) 70%, transparent 100%
-              )`,
-              borderTop: '1px solid rgba(212, 175, 55, 0.3)',
-              borderBottom: '1px solid rgba(212, 175, 55, 0.3)',
-            }}
-          />
-
-          {/* Indicateur de drag actif */}
-          {isDragging && (
-            <div 
-              className="absolute inset-0 rounded-lg pointer-events-none"
-              style={{
-                background: 'radial-gradient(circle, rgba(212,175,55,0.15) 0%, transparent 70%)',
-              }}
-            />
-          )}
-        </div>
-
-        {/* Capuchon supérieur */}
-        <div 
-          className="absolute top-0 inset-x-0 h-3 rounded-t-xl"
-          style={{
-            background: 'linear-gradient(180deg, #deb887 0%, #cd853f 30%, #b87333 60%, #8b4513 100%)',
-            boxShadow: 'inset 0 1px 2px rgba(255,255,255,0.4), 0 2px 4px rgba(0,0,0,0.3)',
-          }}
-        >
-          <div className="absolute top-1 left-1.5 w-1.5 h-1.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-600" />
-          <div className="absolute top-1 right-1.5 w-1.5 h-1.5 rounded-full bg-gradient-to-br from-amber-200 to-amber-600" />
-        </div>
-        
-        {/* Capuchon inférieur */}
-        <div 
-          className="absolute bottom-0 inset-x-0 h-3 rounded-b-xl"
-          style={{
-            background: 'linear-gradient(0deg, #654321 0%, #8b4513 40%, #b87333 70%, #cd853f 100%)',
-            boxShadow: 'inset 0 -1px 2px rgba(0,0,0,0.4)',
-          }}
-        >
-          <div className="absolute bottom-1 left-1.5 w-1.5 h-1.5 rounded-full bg-gradient-to-br from-amber-600 to-amber-900" />
-          <div className="absolute bottom-1 right-1.5 w-1.5 h-1.5 rounded-full bg-gradient-to-br from-amber-600 to-amber-900" />
-        </div>
-
-        {/* Anneaux décoratifs */}
-        {[25, 50, 75].map((pos) => (
+          {/* Bande de lecture centrale */}
           <div
-            key={pos}
-            className="absolute left-0 right-0 h-px pointer-events-none"
+            className="pointer-events-none absolute left-0 right-0 top-1/2 -translate-y-1/2"
             style={{
-              top: `${pos}%`,
-              background: 'linear-gradient(90deg, #8b4513, #cd7f32, #8b4513)',
-              opacity: 0.4,
+              height: 'calc(var(--wheel-w, 3.5rem) * 0.66)',
+              background:
+                'linear-gradient(180deg, transparent 0%, rgba(212,175,55,0.1) 30%, rgba(212,175,55,0.16) 50%, rgba(212,175,55,0.1) 70%, transparent 100%)',
+              borderTop: '1px solid rgba(212, 175, 55, 0.45)',
+              borderBottom: '1px solid rgba(212, 175, 55, 0.45)',
             }}
           />
-        ))}
+        </div>
 
-        {/* Ombres */}
-        <div 
-          className="absolute left-0 top-3 bottom-3 w-2 pointer-events-none"
-          style={{ background: 'linear-gradient(90deg, rgba(0,0,0,0.5), transparent)' }}
+        {/* Capuchons laiton */}
+        <div
+          className="pointer-events-none absolute top-0 inset-x-0 h-2"
+          aria-hidden="true"
+          style={{ background: 'linear-gradient(180deg, #deb887 0%, #b87333 60%, #8b4513 100%)' }}
         />
-        <div 
-          className="absolute right-0 top-3 bottom-3 w-1 pointer-events-none"
-          style={{ background: 'linear-gradient(270deg, rgba(255,255,255,0.1), transparent)' }}
+        <div
+          className="pointer-events-none absolute bottom-0 inset-x-0 h-2"
+          aria-hidden="true"
+          style={{ background: 'linear-gradient(0deg, #654321 0%, #8b4513 40%, #cd853f 100%)' }}
         />
       </div>
 
-      {/* Numéro */}
-      <div className="absolute -bottom-5 left-1/2 -translate-x-1/2 text-[10px] text-amber-800/40 font-display">
-        {index + 1}
-      </div>
+      <button
+        type="button"
+        tabIndex={-1}
+        className={stepButton}
+        onClick={() => changeLetter(1)}
+        disabled={isLocked}
+        aria-label={`${label} : lettre suivante`}
+      >
+        <ChevronDown className="h-6 w-6" strokeWidth={2.75} aria-hidden="true" />
+      </button>
     </motion.div>
   );
 }
