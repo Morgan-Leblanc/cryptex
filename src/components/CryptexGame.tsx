@@ -63,7 +63,7 @@ function CelebrationParticle({ index }: { index: number }) {
 }
 
 export function CryptexGame() {
-  const { session, user, completeRound, logout } = useGameStore();
+  const { session, user, completeRound, logout, accessCode, markGameEnded } = useGameStore();
   
   const [rounds, setRounds] = useState<RoundConfig[]>([]);
   const [isLoadingRounds, setIsLoadingRounds] = useState(true);
@@ -94,6 +94,12 @@ export function CryptexGame() {
       const response = await fetch(API_BASE);
       if (response.ok) {
         const data = await response.json();
+
+        // Partie terminée ou supprimée par l'admin : plus de code, partie inactive ou nouvelle partie
+        if (!data.accessCode || data.isActive === false || (accessCode && data.accessCode !== accessCode)) {
+          markGameEnded();
+          return;
+        }
         
         // Mettre à jour les rounds avec les indices révélés
         // TOUJOURS mettre à jour pour garantir la synchronisation
@@ -140,7 +146,7 @@ export function CryptexGame() {
     } finally {
       setIsLoadingRounds(false);
     }
-  }, [username]);
+  }, [username, accessCode, markGameEnded]);
 
   // Réinitialise les roues quand la manche (ou sa longueur) change réellement,
   // pas à chaque rafraîchissement du polling (ajustement d'état pendant le rendu).

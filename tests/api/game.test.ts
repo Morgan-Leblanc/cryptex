@@ -315,6 +315,24 @@ describe('administration de la partie', () => {
     await post('validate-code', { code: 'ABCD12' }).expect(404);
   });
 
+  it('end-game supprime la partie : plus de code, joueurs vidés, resetAt changé', async () => {
+    const admin = await setupGame();
+    await post('join', { username: 'alice' }).expect(200);
+    await admin.post('start').expect(200);
+    const before = (await request(app).get('/api/game')).body;
+
+    await admin.post('end-game').expect(200);
+
+    // Vue admin : plus de code d'accès → l'écran de création s'affiche
+    const adminView = (await admin.get().expect(200)).body;
+    expect(adminView).toMatchObject({ accessCode: null, isActive: false, isStarted: false, playerCount: 0 });
+    // Vue joueur : la partie a disparu (détectée par le polling)
+    const pub = (await request(app).get('/api/game')).body;
+    expect(pub.accessCode).toBeNull();
+    expect(pub.resetAt).not.toBe(before.resetAt);
+    await post('validate-code', { code: 'ABCD12' }).expect(404);
+  });
+
   it('end-game et admin-logout empêchent de rejoindre', async () => {
     const admin = await setupGame();
     await admin.post('end-game').expect(200);

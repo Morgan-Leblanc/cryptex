@@ -369,8 +369,11 @@ const actions: Record<string, Action> = {
   },
 
   async 'end-game'({ store }) {
-    const game = await store.updateGameState({ isActive: false, resetAt: new Date().toISOString() });
-    return ok({ success: true, message: 'Partie terminée', resetAt: game.resetAt });
+    // Terminer = supprimer la partie : plus de code d'accès (l'admin revient à l'écran de création)
+    // et plus de joueurs ; le polling joueur détecte la disparition de la partie.
+    const resetAt = new Date().toISOString();
+    await store.replaceGame({ ...createDefaultGameState(), resetAt });
+    return ok({ success: true, message: 'Partie terminée', resetAt });
   },
 
   async join({ body, store }) {

@@ -359,6 +359,9 @@ export function AdminPanel() {
     
     setActionLoading('end');
     await endGame();
+    setConfirmEndGame(false);
+    // Recharger l'état serveur (plus de code d'accès) → écran de création immédiat
+    await fetchGameState();
     setActionLoading(null);
   };
 

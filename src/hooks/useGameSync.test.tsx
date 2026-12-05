@@ -45,7 +45,7 @@ describe('useGameSync (polling de la salle d’attente)', () => {
     expect(useGameStore.getState().isWaitingForStart).toBe(false);
   });
 
-  it('déconnecte le joueur quand la partie est réinitialisée', async () => {
+  it('affiche « partie terminée » quand la partie est réinitialisée ou terminée', async () => {
     let resetAt = '2026-01-01T00:00:00.000Z';
     mockFetch(() => ({ body: { isStarted: false, accessCode: 'ABC123', resetAt } }));
     waitingPlayer();
@@ -55,11 +55,13 @@ describe('useGameSync (polling de la salle d’attente)', () => {
     });
     expect(useGameStore.getState().isAuthenticated).toBe(true);
 
+    expect(useGameStore.getState().gameEnded).toBe(false);
+
     resetAt = '2026-01-01T01:00:00.000Z';
     await act(async () => {
       await vi.advanceTimersByTimeAsync(SYNC_INTERVAL_MS);
     });
-    expect(useGameStore.getState().isAuthenticated).toBe(false);
+    expect(useGameStore.getState().gameEnded).toBe(true);
   });
 
   it('ne fait rien pour un admin', async () => {

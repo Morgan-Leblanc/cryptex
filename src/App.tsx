@@ -6,12 +6,13 @@ import { CryptexGame } from './components/CryptexGame';
 import { Victory } from './components/Victory';
 import { AdminPanel } from './components/AdminPanel';
 import { WaitingRoom } from './components/WaitingRoom';
+import { GameEnded } from './components/GameEnded';
 import { useGameStore } from './stores/gameStore';
 import { useGameSync } from './hooks/useGameSync';
 import { Loader2 } from 'lucide-react';
 
 function App() {
-  const { isAuthenticated, session, isAdmin, isWaitingForStart, user, accessCode, checkReconnect } = useGameStore();
+  const { isAuthenticated, session, isAdmin, isWaitingForStart, gameEnded, user, accessCode, checkReconnect } = useGameStore();
   // Zustand persist (localStorage) s'hydrate de façon synchrone ; on écoute quand même la fin d'hydratation.
   const [isHydrated, setIsHydrated] = useState(() => useGameStore.persist.hasHydrated());
   const [reconnectDone, setReconnectDone] = useState(false);
@@ -64,6 +65,11 @@ function App() {
       return <AdminPanel key="admin" />;
     }
 
+    // Partie terminée par l'admin → écran de fin (retour à l'accueil)
+    if (gameEnded) {
+      return <GameEnded key="ended" />;
+    }
+
     // User mais pas de session → login (reconnexion échouée)
     if (!session) {
       return <Login key="login" />;
@@ -89,6 +95,7 @@ function App() {
     if (!isAuthenticated) return 'code';
     if (!user) return 'login';
     if (isAdmin) return 'admin';
+    if (gameEnded) return 'ended';
     if (!session) return 'login';
     if (session.isComplete) return 'victory';
     if (isWaitingForStart) return 'waiting';

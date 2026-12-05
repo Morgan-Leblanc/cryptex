@@ -22,7 +22,7 @@ export function useGameSync() {
     isWaitingForStart,
     setWaitingForStart,
     accessCode: storedAccessCode,
-    forceLogout,
+    markGameEnded,
   } = useGameStore();
 
   const lastIsStartedRef = useRef<boolean | null>(null);
@@ -45,16 +45,16 @@ export function useGameSync() {
       const currentAccessCode = gameState.accessCode ?? null;
       const currentResetAt = gameState.resetAt ?? null;
 
-      // Reset par l'admin : resetAt a changé depuis la dernière synchro
+      // Reset ou fin de partie par l'admin : resetAt a changé depuis la dernière synchro
       if (currentResetAt && currentResetAt !== lastResetAtRef.current && lastResetAtRef.current !== null) {
-        forceLogout();
+        markGameEnded();
         return;
       }
       lastResetAtRef.current = currentResetAt;
 
       // Partie supprimée : plus de code d'accès alors qu'on en avait un
       if (lastAccessCodeRef.current && !currentAccessCode) {
-        forceLogout();
+        markGameEnded();
         return;
       }
       lastAccessCodeRef.current = currentAccessCode;
@@ -85,5 +85,5 @@ export function useGameSync() {
       cancelled = true;
       clearInterval(interval);
     };
-  }, [isAuthenticated, isAdmin, isWaitingForStart, setWaitingForStart, user, forceLogout]);
+  }, [isAuthenticated, isAdmin, isWaitingForStart, setWaitingForStart, user, markGameEnded]);
 }

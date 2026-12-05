@@ -17,6 +17,8 @@ interface GameState {
   gameId: string | null;
   accessCode: string | null;
   isWaitingForStart: boolean;
+  // Joueur : la partie a été terminée par l'admin (écran « partie terminée »)
+  gameEnded: boolean;
   
   // Admin session (unique per browser)
   adminSessionId: string | null;
@@ -33,6 +35,7 @@ interface GameState {
   completeRound: (roundIndex: number, score: number) => void;
   resetGame: () => void;
   setWaitingForStart: (waiting: boolean) => void;
+  markGameEnded: () => void;
   endGame: () => Promise<void>;
   clearGameData: () => void;
   forceLogout: () => void;
@@ -64,6 +67,7 @@ export const useGameStore = create<GameState>()(
       gameId: null,
       accessCode: null,
       isWaitingForStart: false,
+      gameEnded: false,
       adminSessionId: null,
       adminToken: null,
 
@@ -392,6 +396,7 @@ export const useGameStore = create<GameState>()(
           gameId: null,
           accessCode: null,
           isWaitingForStart: false,
+          gameEnded: false,
           adminSessionId: null,
           adminToken: null,
         });
@@ -464,6 +469,8 @@ export const useGameStore = create<GameState>()(
 
       setWaitingForStart: (waiting) => set({ isWaitingForStart: waiting }),
 
+      markGameEnded: () => set({ gameEnded: true }),
+
       // Nettoyer les données de jeu (après un reset admin)
       clearGameData: () => {
         set({
@@ -483,6 +490,7 @@ export const useGameStore = create<GameState>()(
           gameId: null,
           accessCode: null,
           isWaitingForStart: false,
+          gameEnded: false,
           adminSessionId: null,
           adminToken: null,
         });
