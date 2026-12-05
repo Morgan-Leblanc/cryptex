@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AdminPanel } from './AdminPanel';
 import { useGameStore } from '../stores/gameStore';
@@ -51,10 +51,39 @@ describe('AdminPanel', () => {
     const user = userEvent.setup();
     render(<AdminPanel />);
 
-    await user.click(await screen.findByRole('button', { name: 'Terminer' }));
-    await user.click(screen.getByRole('button', { name: /confirmer/i }));
+    await user.click(await screen.findByRole('button', { name: 'Terminer la partie' }));
+    // Confirmation explicite dans une boîte de dialogue
+    const dialog = await screen.findByRole('alertdialog', { name: /terminer la partie/i });
+    await user.click(within(dialog).getByRole('button', { name: /terminer définitivement/i }));
 
     // Sans attendre le polling (3 s) : l'écran de création s'affiche tout de suite
     expect(await screen.findByText(/créer une partie/i, {}, { timeout: 1000 })).toBeInTheDocument();
+  });
+});
+
+describe('AdminPanel : retours et confirmations', () => {
+  it("affiche l'erreur du serveur quand une action échoue", async () => {
+    mockFetch((url, init) => {
+      if (url.includes('action=start') && init?.method === 'POST') {
+        return { status: 400, body: { error: 'Game already started', message: 'La partie est déjà lancée.' } };
+      }
+      if (url.includes('admin=true')) return { body: { ...activeGame, isStarted: false } };
+      return undefined;
+    });
+    const user = userEvent.setup();
+    render(<AdminPanel />);
+    await user.click(await screen.findByRole('button', { name: /lancer la partie/i }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('La partie est déjà lancée.');
+  });
+
+  it('demande confirmation avant la déconnexion du gardien (qui ferme la partie)', async () => {
+    const fetchMock = mockFetch((url) => (url.includes('admin=true') ? { body: activeGame } : { body: { success: true } }));
+    const user = userEvent.setup();
+    render(<AdminPanel />);
+    await user.click(await screen.findByRole('button', { name: 'Se déconnecter' }));
+    const dialog = screen.getByRole('alertdialog', { name: 'Se déconnecter ?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Annuler' }));
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('admin-logout'))).toBe(false);
+    expect(useGameStore.getState().isAdmin).toBe(true);
   });
 });
