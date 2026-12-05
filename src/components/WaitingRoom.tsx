@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { RefreshCw, Clock, LogOut, Users, Loader2 } from 'lucide-react';
+import { RefreshCw, Clock, LogOut, Users, Loader2, WifiOff } from 'lucide-react';
 import { useGameStore } from '../stores/gameStore';
 import { API_BASE } from '../lib/api';
 
@@ -29,6 +29,8 @@ export function WaitingRoom() {
   const [players, setPlayers] = useState<PlayerInfo[]>([]);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [syncError, setSyncError] = useState(false);
 
   // Animation des points
   useEffect(() => {
@@ -45,8 +47,13 @@ export function WaitingRoom() {
   const fetchGameState = useCallback(async () => {
     try {
       const response = await fetch(API_BASE);
-      if (!response.ok) return;
+      if (!response.ok) {
+        setSyncError(true);
+        return;
+      }
       const data = await response.json();
+      setSyncError(false);
+      setHasLoaded(true);
       if (data.isStarted) {
         setWaitingForStart(false);
         return;
@@ -56,6 +63,7 @@ export function WaitingRoom() {
       }
     } catch (error) {
       console.error('Failed to fetch game state:', error);
+      setSyncError(true);
     }
   }, [setWaitingForStart]);
 
@@ -85,10 +93,10 @@ export function WaitingRoom() {
   return (
     <div className="min-h-screen min-h-[100dvh] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden bg-stone-texture">
       {/* Torch glow effect */}
-      <div className="torch-glow absolute inset-0 pointer-events-none" />
+      <div className="torch-glow absolute inset-0 pointer-events-none" aria-hidden="true" />
       
       {/* Animated mystical rings */}
-      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none" aria-hidden="true">
         {[...Array(4)].map((_, i) => (
           <motion.div
             key={i}
@@ -105,7 +113,7 @@ export function WaitingRoom() {
       </div>
 
       {/* Floating ancient symbols */}
-      <div className="absolute inset-0 pointer-events-none overflow-hidden">
+      <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
         {['𓊽', '𓋹', '𓆣', '𓂀', '☥', '𓃠'].map((symbol, i) => (
           <motion.div
             key={i}
@@ -149,6 +157,7 @@ export function WaitingRoom() {
               animate={{ scale: [1, 1.05, 1] }}
               transition={{ duration: 3, repeat: Infinity }}
               className="relative w-20 h-20 mx-auto mb-4"
+              aria-hidden="true"
             >
               <div 
                 className="w-full h-full rounded-full flex items-center justify-center"
@@ -199,16 +208,17 @@ export function WaitingRoom() {
             >
               Chambre d'Attente
             </h1>
-            <p className="text-amber-600/80 font-body">
-              Le gardien prépare les épreuves{dots}
+            <p className="text-amber-200/90 font-body" role="status">
+              Le gardien prépare les épreuves<span aria-hidden="true">{dots}</span>
             </p>
+            <p className="mt-1 text-sm text-amber-400">L'énigme s'ouvrira ici dès son lancement.</p>
           </div>
 
           {/* Connected players */}
           <div className="mb-6">
             <div className="flex items-center gap-2 mb-4">
-              <Users className="w-5 h-5 text-amber-500" />
-              <h2 className="font-display text-lg text-amber-200">
+              <Users className="w-5 h-5 text-amber-400" aria-hidden="true" />
+              <h2 className="font-display text-lg text-amber-100">
                 Explorateurs présents ({players.length})
               </h2>
             </div>
@@ -221,9 +231,15 @@ export function WaitingRoom() {
               }}
             >
               {players.length === 0 ? (
-                <div className="text-center py-6">
-                  <Loader2 className="w-6 h-6 text-amber-600 animate-spin mx-auto mb-2" />
-                  <p className="text-amber-700 text-sm font-body">Chargement des explorateurs...</p>
+                <div className="text-center py-6" role="status">
+                  {hasLoaded ? (
+                    <p className="text-amber-200 text-sm font-body">Personne d'autre pour l'instant.</p>
+                  ) : (
+                    <>
+                      <Loader2 className="w-6 h-6 text-amber-400 animate-spin mx-auto mb-2" aria-hidden="true" />
+                      <p className="text-amber-200 text-sm font-body">Chargement des explorateurs…</p>
+                    </>
+                  )}
                 </div>
               ) : (
                 players.map((player, index) => (
@@ -262,21 +278,29 @@ export function WaitingRoom() {
                       <p className="text-amber-100 font-display font-medium truncate">
                         {player.username}
                         {player.username === user.username && (
-                          <span className="text-amber-500 text-xs ml-2">(vous)</span>
+                          <span className="text-amber-300 text-sm ml-2">(vous)</span>
                         )}
                       </p>
-                      <p className="text-amber-700/70 text-xs font-body truncate">
+                      <p className="text-amber-400 text-sm font-body truncate">
                         {getPlayerTitle(index)}
                       </p>
                     </div>
-                    <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
+                    <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse" aria-hidden="true" />
+                    <span className="sr-only">connecté</span>
                   </motion.div>
                 ))
               )}
             </div>
           </div>
 
-          {/* Action buttons */}
+          {syncError && (
+            <p role="alert" className="mb-4 flex items-center gap-2 rounded-lg border border-red-800 bg-red-950/70 px-3 py-2 text-sm text-red-100">
+              <WifiOff className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
+              Connexion au serveur perdue, nouvelle tentative automatique…
+            </p>
+          )}
+
+          {/* Actions : la liste se met à jour seule, le rafraîchissement manuel est secondaire */}
           <div className="flex flex-col sm:flex-row gap-3">
             <button
               onClick={async () => {
@@ -285,26 +309,19 @@ export function WaitingRoom() {
                 setIsRefreshing(false);
               }}
               disabled={isRefreshing}
-              className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-lg font-display text-sm uppercase tracking-wider transition-all disabled:opacity-50"
-              style={{
-                background: 'linear-gradient(135deg, #8b6914 0%, #6b4f0f 100%)',
-                boxShadow: '0 4px 15px rgba(139, 105, 20, 0.3)',
-              }}
+              className="flex-1 flex min-h-11 items-center justify-center gap-2 px-4 rounded-lg font-display text-sm border border-amber-700/70 text-amber-200 hover:bg-amber-900/30 transition-colors disabled:opacity-60"
             >
-              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span className="text-amber-100">{isRefreshing ? 'Actualisation...' : 'Rafraîchir'}</span>
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+              {isRefreshing ? 'Actualisation…' : 'Actualiser la liste'}
             </button>
-            
+
             <button
               onClick={handleLogout}
               disabled={isLoggingOut}
-              className="flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-lg font-display text-sm uppercase tracking-wider transition-all disabled:opacity-50 border border-red-800/50 hover:bg-red-900/30 hover:border-red-600/50"
-              style={{
-                background: 'rgba(127, 29, 29, 0.2)',
-              }}
+              className="flex-1 flex min-h-11 items-center justify-center gap-2 px-4 rounded-lg font-display text-sm border border-red-800/70 bg-red-950/30 text-red-200 hover:bg-red-900/40 hover:border-red-600 transition-colors disabled:opacity-60"
             >
-              <LogOut className="w-4 h-4 text-red-400" />
-              <span className="text-red-400">{isLoggingOut ? 'Déconnexion...' : 'Quitter'}</span>
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+              {isLoggingOut ? 'Déconnexion…' : 'Quitter'}
             </button>
           </div>
         </div>
@@ -314,9 +331,9 @@ export function WaitingRoom() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ delay: 0.5 }}
-          className="text-center text-amber-700/50 text-xs mt-4 font-body"
+          className="text-center text-amber-300/80 text-sm mt-4 font-body"
         >
-          La partie commencera dès que le gardien lancera les épreuves
+          Gardez cette page ouverte : la liste se met à jour automatiquement.
         </motion.p>
       </motion.div>
     </div>

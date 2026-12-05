@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Trophy, RotateCcw, Crown, Gem, Scroll, Shield } from 'lucide-react';
+import { Trophy, RotateCcw, Crown, Gem, Scroll, Shield, Timer, Gauge, LogOut } from 'lucide-react';
 import { useGameStore } from '../stores/gameStore';
 
 // Particules de trésor
@@ -26,6 +26,7 @@ function TreasureParticle({ delay, type }: { delay: number; type: 'gold' | 'gem'
   return (
     <motion.div
       className="absolute rounded-full"
+      aria-hidden="true"
       style={{
         width: size,
         height: size,
@@ -61,6 +62,7 @@ function FloatingSymbol({ symbol, delay, x }: { symbol: string; delay: number; x
   return (
     <motion.div
       className="absolute text-3xl text-amber-500/20"
+      aria-hidden="true"
       style={{ left: `${x}%`, top: '20%' }}
       animate={{
         y: [0, -20, 0],
@@ -94,10 +96,10 @@ export function Victory() {
 
   const getRank = () => {
     const avgTime = totalTime / 6;
-    if (avgTime <= 30) return { title: 'Légende Vivante', icon: Crown, gradient: 'from-amber-300 via-yellow-200 to-amber-300' };
-    if (avgTime <= 60) return { title: 'Maître des Arcanes', icon: Gem, gradient: 'from-purple-400 via-pink-300 to-purple-400' };
-    if (avgTime <= 120) return { title: 'Gardien du Temple', icon: Shield, gradient: 'from-emerald-400 via-green-300 to-emerald-400' };
-    return { title: 'Explorateur Intrépide', icon: Scroll, gradient: 'from-amber-500 via-orange-400 to-amber-500' };
+    if (avgTime <= 30) return { title: 'Légende Vivante', icon: Crown, gradient: 'from-amber-300 via-yellow-200 to-amber-300', badge: ['#fcd34d', '#d97706'] };
+    if (avgTime <= 60) return { title: 'Maître des Arcanes', icon: Gem, gradient: 'from-purple-400 via-pink-300 to-purple-400', badge: ['#d8b4fe', '#a855f7'] };
+    if (avgTime <= 120) return { title: 'Gardien du Temple', icon: Shield, gradient: 'from-emerald-400 via-green-300 to-emerald-400', badge: ['#6ee7b7', '#059669'] };
+    return { title: 'Explorateur Intrépide', icon: Scroll, gradient: 'from-amber-500 via-orange-400 to-amber-500', badge: ['#fdba74', '#ea580c'] };
   };
 
   const rank = getRank();
@@ -108,7 +110,7 @@ export function Victory() {
   return (
     <div className="min-h-screen min-h-[100dvh] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden bg-stone-texture">
       {/* Torch glow */}
-      <div className="torch-glow absolute inset-0 pointer-events-none" />
+      <div className="torch-glow absolute inset-0 pointer-events-none" aria-hidden="true" />
 
       {/* Radial glow */}
       <div 
@@ -161,6 +163,7 @@ export function Victory() {
           animate={{ scale: 1, rotate: 0, y: 0 }}
           transition={{ type: 'spring', stiffness: 150, damping: 15, delay: 0.2 }}
           className="relative inline-block mb-6"
+          aria-hidden="true"
         >
           {/* Halo lumineux */}
           <motion.div
@@ -281,23 +284,16 @@ export function Victory() {
             }}
           >
             <div className="flex items-center gap-3">
-              <div 
+              <div
                 className="w-10 h-10 rounded-full flex items-center justify-center"
-                style={{
-                  background: `linear-gradient(135deg, ${rank.gradient.split(' ')[0].replace('from-', '')} 0%, ${rank.gradient.split(' ')[2]?.replace('to-', '') || 'white'} 100%)`,
-                }}
+                aria-hidden="true"
+                style={{ background: `linear-gradient(135deg, ${rank.badge[0]} 0%, ${rank.badge[1]} 100%)` }}
               >
                 <RankIcon className="w-5 h-5 text-stone-900" />
               </div>
               <div className="text-left">
-                <p className="text-amber-600 text-xs uppercase tracking-wider">Titre obtenu</p>
-                <p 
-                  className="font-display text-lg font-bold bg-clip-text text-transparent"
-                  style={{
-                    backgroundImage: `linear-gradient(90deg, var(--tw-gradient-stops))`,
-                    ['--tw-gradient-from' as string]: rank.gradient.split(' ')[0].replace('from-', '').replace('-', ' '),
-                  }}
-                >
+                <p className="text-amber-300 text-sm">Titre obtenu</p>
+                <p className="font-display text-lg font-bold">
                   <span className={`bg-gradient-to-r ${rank.gradient} bg-clip-text text-transparent`}>
                     {rank.title}
                   </span>
@@ -314,47 +310,49 @@ export function Victory() {
           transition={{ delay: 0.9 }}
           className="card-parchment p-5 mb-6"
         >
-          <p className="text-amber-600 text-sm uppercase tracking-wider mb-4 font-display">
-            Résumé de l'Expédition
-          </p>
+          <h2 className="text-amber-300 text-base mb-4 font-display">
+            Bilan de l'expédition
+          </h2>
           
-          <div className="grid grid-cols-3 gap-3 mb-4">
+          <dl className="grid grid-cols-3 gap-3 mb-4">
             <div className="text-center">
-              <div className="text-3xl mb-1">🏆</div>
-              <div className="font-display text-xl font-bold text-green-400">6/6</div>
-              <div className="text-xs text-amber-700">Énigmes</div>
+              <Trophy className="w-7 h-7 mx-auto mb-1 text-amber-400" aria-hidden="true" />
+              <dd className="font-display text-xl font-bold text-green-400">6/6</dd>
+              <dt className="text-sm text-amber-300/90">Énigmes</dt>
             </div>
             <div className="text-center">
-              <div className="text-3xl mb-1">⏱️</div>
-              <div className="font-display text-xl font-bold text-amber-200">{formatTime(totalTime)}</div>
-              <div className="text-xs text-amber-700">Temps total</div>
+              <Timer className="w-7 h-7 mx-auto mb-1 text-amber-400" aria-hidden="true" />
+              <dd className="font-display text-xl font-bold text-amber-100">{formatTime(totalTime)}</dd>
+              <dt className="text-sm text-amber-300/90">Temps total</dt>
             </div>
             <div className="text-center">
-              <div className="text-3xl mb-1">⚡</div>
-              <div className="font-display text-xl font-bold text-amber-200">{formatTime(Math.round(totalTime / 6))}</div>
-              <div className="text-xs text-amber-700">Moyenne</div>
+              <Gauge className="w-7 h-7 mx-auto mb-1 text-amber-400" aria-hidden="true" />
+              <dd className="font-display text-xl font-bold text-amber-100">{formatTime(Math.round(totalTime / 6))}</dd>
+              <dt className="text-sm text-amber-300/90">Moyenne</dt>
             </div>
-          </div>
+          </dl>
 
           {/* Temps par manche */}
-          <div className="flex justify-center gap-1.5">
+          <ol className="flex justify-center gap-1.5" aria-label="Temps par épreuve">
             {session.roundScores.map((time, i) => (
+              <li key={i} aria-label={`Épreuve ${i + 1} : ${formatTime(time)}`}>
               <motion.div
                 key={i}
                 initial={{ scale: 0, rotateY: 180 }}
                 animate={{ scale: 1, rotateY: 0 }}
                 transition={{ delay: 1 + i * 0.1, type: 'spring' }}
-                className="w-10 h-12 rounded-lg flex flex-col items-center justify-center"
+                className="w-12 h-12 rounded-lg flex flex-col items-center justify-center"
                 style={{
                   background: 'linear-gradient(135deg, #166534 0%, #052e16 100%)',
                   border: '1px solid #22c55e',
                 }}
               >
-                <span className="text-[10px] text-green-600">{i + 1}</span>
-                <span className="text-xs font-bold text-green-300">{time}s</span>
+                <span className="text-xs text-green-200" aria-hidden="true">{i + 1}</span>
+                <span className="text-xs font-bold text-green-100" aria-hidden="true">{formatTime(time)}</span>
               </motion.div>
+              </li>
             ))}
-          </div>
+          </ol>
         </motion.div>
 
         {/* Actions */}
@@ -370,17 +368,18 @@ export function Victory() {
             onClick={resetGame}
             className="btn-adventure flex items-center justify-center gap-2"
           >
-            <RotateCcw className="w-5 h-5" />
-            <span>Nouvelle Aventure</span>
+            <RotateCcw className="w-5 h-5" aria-hidden="true" />
+            <span>Rejouer</span>
           </motion.button>
 
           <motion.button
             whileHover={{ scale: 1.03 }}
             whileTap={{ scale: 0.97 }}
             onClick={logout}
-            className="flex items-center justify-center gap-2 px-6 py-3 rounded-lg font-display text-sm uppercase tracking-wider bg-stone-900/80 border border-stone-700 text-stone-400 hover:text-amber-400 hover:border-amber-800 transition-all"
+            className="flex min-h-12 items-center justify-center gap-2 px-6 rounded-lg font-display text-sm bg-stone-900/80 border border-stone-600 text-stone-200 hover:text-amber-300 hover:border-amber-700 transition-colors"
           >
-            <span>Quitter le Temple</span>
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            <span>Quitter la partie</span>
           </motion.button>
         </motion.div>
       </motion.div>
@@ -391,6 +390,7 @@ export function Victory() {
         animate={{ scaleX: 1 }}
         transition={{ delay: 1.5, duration: 1 }}
         className="absolute bottom-8 left-1/2 -translate-x-1/2 w-64 h-px"
+        aria-hidden="true"
         style={{
           background: 'linear-gradient(90deg, transparent, #22c55e, #d4af37, #22c55e, transparent)',
         }}

@@ -12,6 +12,7 @@ function DustParticle({ delay }: { delay: number }) {
   return (
     <motion.div
       className="absolute rounded-full bg-amber-200/30"
+      aria-hidden="true"
       style={{ 
         width: size, 
         height: size, 
@@ -47,10 +48,54 @@ export function CodeEntry() {
     inputRefs.current[0]?.focus();
   }, []);
 
-  const handleChange = async (index: number, value: string) => {
+  const submitIfComplete = (newCode: string[]) => {
+    // Code complet (6 caractères) ou « ADMIN » (5 caractères)
+    const fullCode = newCode.join('');
+    const isComplete = newCode.every((c) => c !== '');
+    const isAdminCode = fullCode.toUpperCase() === 'ADMIN';
+    if (!isComplete && !(isAdminCode && newCode.slice(0, 5).every((c) => c !== ''))) return;
+
+    const codeToValidate = isAdminCode ? 'ADMIN' : fullCode;
+    setIsLoading(true);
+    setTimeout(async () => {
+      const result = await validateCode(codeToValidate);
+      setIsLoading(false);
+      if (result.error) {
+        setError(true);
+        setErrorMessage(result.message || 'Code invalide');
+        setShake(true);
+        setTimeout(() => {
+          setShake(false);
+          setCode(['', '', '', '', '', '']);
+          inputRefs.current[0]?.focus();
+        }, 600);
+      }
+    }, 200);
+  };
+
+  // Répartit une saisie de plusieurs caractères (collage, remplissage auto) à partir de `index`
+  const fillFrom = (index: number, raw: string) => {
+    const chars = raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6 - index).split('');
+    if (chars.length === 0) return;
+    const newCode = [...code];
+    chars.forEach((c, i) => {
+      newCode[index + i] = c;
+    });
+    setCode(newCode);
+    setError(false);
+    setErrorMessage(null);
+    inputRefs.current[Math.min(index + chars.length, 5)]?.focus();
+    submitIfComplete(newCode);
+  };
+
+  const handleChange = (index: number, value: string) => {
     // Accepter lettres et chiffres
     if (!/^[a-zA-Z0-9]*$/.test(value)) return;
-    
+    if (value.length > 1 && !code[index]) {
+      fillFrom(index, value);
+      return;
+    }
+
     const newCode = [...code];
     newCode[index] = value.slice(-1).toUpperCase();
     setCode(newCode);
@@ -60,44 +105,30 @@ export function CodeEntry() {
     if (value && index < 5) {
       inputRefs.current[index + 1]?.focus();
     }
+    submitIfComplete(newCode);
+  };
 
-    // Vérifier si le code est complet (6 caractères) ou si c'est "ADMIN" (5 caractères)
-    const fullCode = newCode.join('');
-    const isComplete = newCode.every((c) => c !== '');
-    const isAdminCode = fullCode.toUpperCase() === 'ADMIN';
-    
-    if (isComplete || (isAdminCode && newCode.slice(0, 5).every((c) => c !== ''))) {
-      const codeToValidate = isAdminCode ? 'ADMIN' : fullCode;
-      setIsLoading(true);
-      
-      setTimeout(async () => {
-        const result = await validateCode(codeToValidate);
-        setIsLoading(false);
-        
-        if (result.error) {
-          setError(true);
-          setErrorMessage(result.message || 'Code invalide');
-          setShake(true);
-          setTimeout(() => {
-            setShake(false);
-            setCode(['', '', '', '', '', '']);
-            inputRefs.current[0]?.focus();
-          }, 600);
-        }
-      }, 200);
-    }
+  const handlePaste = (index: number, e: React.ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    fillFrom(index, e.clipboardData.getData('text'));
   };
 
   const handleKeyDown = (index: number, e: React.KeyboardEvent) => {
     if (e.key === 'Backspace' && !code[index] && index > 0) {
       inputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowLeft' && index > 0) {
+      e.preventDefault();
+      inputRefs.current[index - 1]?.focus();
+    } else if (e.key === 'ArrowRight' && index < 5) {
+      e.preventDefault();
+      inputRefs.current[index + 1]?.focus();
     }
   };
 
   return (
     <div className="min-h-screen min-h-[100dvh] flex flex-col items-center justify-center p-6 relative overflow-hidden bg-stone-texture">
       {/* Torch light effect */}
-      <div className="torch-glow absolute inset-0 pointer-events-none" />
+      <div className="torch-glow absolute inset-0 pointer-events-none" aria-hidden="true" />
       
       {/* Dust particles */}
       {[...Array(12)].map((_, i) => (
@@ -105,10 +136,10 @@ export function CodeEntry() {
       ))}
       
       {/* Decorative corner symbols */}
-      <div className="absolute top-8 left-8 text-3xl text-amber-600/20 font-runes">𓊽</div>
-      <div className="absolute top-8 right-8 text-3xl text-amber-600/20 font-runes">𓋹</div>
-      <div className="absolute bottom-8 left-8 text-3xl text-amber-600/20 font-runes">𓂀</div>
-      <div className="absolute bottom-8 right-8 text-3xl text-amber-600/20 font-runes">𓆣</div>
+      <div className="absolute top-8 left-8 text-3xl text-amber-600/20 font-runes" aria-hidden="true">𓊽</div>
+      <div className="absolute top-8 right-8 text-3xl text-amber-600/20 font-runes" aria-hidden="true">𓋹</div>
+      <div className="absolute bottom-8 left-8 text-3xl text-amber-600/20 font-runes" aria-hidden="true">𓂀</div>
+      <div className="absolute bottom-8 right-8 text-3xl text-amber-600/20 font-runes" aria-hidden="true">𓆣</div>
 
       {/* Content */}
       <motion.div
@@ -123,6 +154,7 @@ export function CodeEntry() {
           animate={{ scale: 1, rotate: 0 }}
           transition={{ delay: 0.2, type: 'spring', stiffness: 150 }}
           className="mb-8 float-gentle"
+          aria-hidden="true"
         >
           <div className="relative">
             {/* Outer ring */}
@@ -213,16 +245,23 @@ export function CodeEntry() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ delay: 0.6 }}
-          className="text-amber-200/60 text-center mb-10 text-base sm:text-lg font-body italic"
+          className="text-amber-200/80 text-center mb-8 text-base sm:text-lg font-body italic"
         >
           Le secret doit être mérité
         </motion.p>
+
+        <label id="code-label" htmlFor="code-0" className="mb-3 text-amber-100 font-display text-base sm:text-lg">
+          Code de la partie
+        </label>
 
         {/* Code Input */}
         <motion.div
           animate={shake ? { x: [-10, 10, -10, 10, 0] } : {}}
           transition={{ duration: 0.5 }}
           className="flex gap-2 sm:gap-3 mb-6"
+          role="group"
+          aria-labelledby="code-label"
+          aria-describedby="code-help"
         >
           {code.map((digit, index) => (
             <motion.div
@@ -241,12 +280,21 @@ export function CodeEntry() {
               />
               <input
                 ref={(el) => { inputRefs.current[index] = el; }}
+                id={`code-${index}`}
                 type="text"
                 inputMode="text"
+                autoComplete="off"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-label={`Caractère ${index + 1} sur 6`}
+                aria-invalid={error || undefined}
                 maxLength={1}
                 value={digit}
                 onChange={(e) => handleChange(index, e.target.value)}
                 onKeyDown={(e) => handleKeyDown(index, e)}
+                onPaste={(e) => handlePaste(index, e)}
+                onFocus={(e) => e.currentTarget.select()}
                 disabled={isLoading}
                 className={`
                   relative w-11 h-14 sm:w-12 sm:h-16 text-center text-2xl sm:text-3xl font-display font-bold
@@ -255,9 +303,9 @@ export function CodeEntry() {
                     ? 'bg-red-950 border-2 border-red-500 text-red-400'
                     : digit
                       ? 'bg-stone-900 border-2 border-amber-500 text-amber-200'
-                      : 'bg-stone-900/90 border-2 border-stone-700 text-stone-400'
+                      : 'bg-stone-900/90 border-2 border-stone-500 text-stone-300'
                   }
-                  focus:border-amber-400
+                  focus:border-amber-300 focus:ring-4 focus:ring-amber-400/40
                   disabled:opacity-50
                 `}
                 style={{
@@ -275,10 +323,11 @@ export function CodeEntry() {
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            className="flex items-center gap-2 text-amber-400 mb-4"
+            className="flex items-center gap-2 text-amber-300 mb-4"
+            role="status"
           >
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span className="text-sm">Vérification...</span>
+            <span className="text-sm">Vérification du code…</span>
           </motion.div>
         )}
 
@@ -289,7 +338,8 @@ export function CodeEntry() {
               initial={{ opacity: 0, y: -10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -10 }}
-              className="flex items-center gap-2 text-red-400 mb-4 text-sm bg-red-950/50 px-4 py-2 rounded-lg border border-red-800 max-w-xs text-center"
+              className="flex items-center gap-2 text-red-100 mb-4 text-sm bg-red-950/70 px-4 py-2 rounded-lg border border-red-700 max-w-xs text-center"
+              role="alert"
             >
               <AlertCircle className="w-4 h-4 flex-shrink-0" />
               <span className="font-body">{errorMessage || 'Le mécanisme se bloque...'}</span>
@@ -302,9 +352,10 @@ export function CodeEntry() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ delay: 1.2 }}
-          className="text-amber-800/80 text-xs sm:text-sm text-center font-body italic mt-4"
+          id="code-help"
+          className="text-amber-300/90 text-sm text-center font-body mt-2 max-w-xs"
         >
-          Entrez le code de la partie
+          6 lettres ou chiffres, donnés par le maître du jeu. Vous pouvez aussi coller le code.
         </motion.p>
       </motion.div>
       
@@ -314,6 +365,7 @@ export function CodeEntry() {
         animate={{ scaleX: 1 }}
         transition={{ delay: 1.5, duration: 1 }}
         className="absolute bottom-16 left-1/2 -translate-x-1/2 w-64 h-px"
+        aria-hidden="true"
         style={{
           background: 'linear-gradient(90deg, transparent, #8b4513, #d4af37, #8b4513, transparent)',
         }}

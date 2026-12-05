@@ -22,7 +22,7 @@ describe('Login', () => {
     const submit = screen.getByRole('button', { name: /partir à l'aventure/i });
     expect(submit).toBeDisabled();
 
-    await userEvent.type(screen.getByPlaceholderText(/Dr\. Jones/), 'Alice');
+    await userEvent.type(screen.getByLabelText(/nom d'explorateur/i), 'Alice');
     expect(screen.queryByPlaceholderText('••••••••')).not.toBeInTheDocument();
     await userEvent.click(submit);
 
@@ -33,7 +33,7 @@ describe('Login', () => {
   it("demande un mot de passe pour l'admin et affiche l'erreur", async () => {
     mockFetch(() => ({ status: 401, body: { error: 'Invalid credentials', message: 'Mot de passe incorrect' } }));
     render(<Login />);
-    await userEvent.type(screen.getByPlaceholderText(/Dr\. Jones/), 'admin2026');
+    await userEvent.type(screen.getByLabelText(/nom d'explorateur/i), 'admin2026');
     await userEvent.type(screen.getByPlaceholderText('••••••••'), 'mauvais');
     await userEvent.click(screen.getByRole('button', { name: /partir à l'aventure/i }));
     expect(await screen.findByText('Mot de passe incorrect')).toBeInTheDocument();
